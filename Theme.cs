@@ -307,6 +307,7 @@ internal sealed class AccountCard : RoundedPanel
 {
     internal Slot Account { get; }
     private readonly bool active, previous, compact;
+    private McpUsageDisplay usage = McpUsageDisplay.Loading;
     internal ActionButton Primary { get; }
     private readonly ActionButton more;
     private static readonly Color[] Colors = [Color.FromArgb(102, 75, 174), Color.FromArgb(34, 113, 135), Color.FromArgb(146, 86, 61), Color.FromArgb(60, 111, 83)];
@@ -322,9 +323,10 @@ internal sealed class AccountCard : RoundedPanel
     {
         base.OnLayout(e); if (Primary == null || more == null) return;
         int w = this.LogicalWidth();
-        Primary.Bounds = compact ? this.R(w - 144, 21, 95, 31) : this.R(w - 111, 88, 95, 31);
+        Primary.Bounds = compact ? this.R(w - 144, 60, 95, 31) : this.R(w - 111, 111, 95, 31);
         more.Bounds = this.R(w - 42, compact ? 22 : 13, 29, 28);
     }
+    internal void SetUsage(McpUsageDisplay value) { usage = value; AccessibleDescription = UsageText(value); Invalidate(); }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e); var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Appearance.Fill(Look.Canvas));
@@ -337,17 +339,45 @@ internal sealed class AccountCard : RoundedPanel
         Look.Text(g, initial, nameFont, hue, this.R(17, 17, 34, 34), true);
         string caption = Account.Email ?? "尚未记录登录";
         string name = Account.Name.Equals(Account.Email, StringComparison.OrdinalIgnoreCase) ? Account.Name.Split('@')[0] : Account.Name;
-        Look.Text(g, name, nameFont, Look.Ink, this.R(60, 13, compact ? w - 290 : w - 105, 25));
-        Look.Text(g, caption, subFont, Look.Muted, this.R(60, 38, compact ? w - 290 : w - 80, 18));
+        Look.Text(g, name, nameFont, Look.Ink, this.R(60, 13, compact ? w - 350 : w - 105, 25));
+        Look.Text(g, caption, subFont, Look.Muted, this.R(60, 38, compact ? w - 350 : w - 80, 18));
         if (!compact) {
             using var edge = new Pen(Appearance.Fill(Color.FromArgb(239, 237, 244)));
-            g.DrawLine(edge, this.U(17), this.U(76), Width - this.U(17), this.U(76));
+            g.DrawLine(edge, this.U(17), this.U(66), Width - this.U(17), this.U(66));
         }
+        DrawUsage(g, w);
         var tone = active ? Look.Green : (previous ? Look.Purple : Look.Muted); int width = active || previous ? 62 : 73;
-        var badge = compact ? this.R(w - 224, 26, width, 21) : this.R(17, 94, width, 21);
+        var badge = compact ? this.R(17, 66, width, 21) : this.R(17, 117, width, 21);
         Look.Surface(g, badge, this.U(10), active ? Color.FromArgb(229, 245, 237) : (previous ? Look.Lilac : Look.Canvas));
         Look.Text(g, active ? "使用中" : previous ? "上一个" : Account.Snapshot.HasValue ? "已记录" : "本地配置", badgeFont, tone, badge, true);
     }
+    private void DrawUsage(Graphics g, int width)
+    {
+        int left = compact ? Math.Max(185, width - 330) : 17;
+        int top = compact ? 12 : 73;
+        int barWidth = compact ? 165 : Math.Max(80, width - 34);
+        Look.Text(g, UsageText(usage), subFont, usage.State == McpUsageState.Failed ? Color.FromArgb(178, 82, 64) : Look.Muted,
+            this.R(left, top, barWidth, 18));
+        var track = this.R(left, top + 23, barWidth, 6);
+        Look.Surface(g, track, this.U(3), Color.FromArgb(236, 233, 242));
+        if (usage.State == McpUsageState.Available && usage.Limit is int limit)
+        {
+            double ratio = limit <= 0 ? 1 : Math.Clamp(usage.Used / (double)limit, 0, 1);
+            int fill = Math.Max(ratio > 0 ? 3 : 0, (int)Math.Round(track.Width * ratio));
+            if (fill > 0) Look.Surface(g, new Rectangle(track.X, track.Y, fill, track.Height), this.U(3),
+                ratio >= .8 ? Color.FromArgb(216, 117, 72) : Look.Purple);
+        }
+        else if (usage.State == McpUsageState.Unlimited)
+            Look.Surface(g, track, this.U(3), Color.FromArgb(88, 167, 124));
+    }
+    private static string UsageText(McpUsageDisplay value) => value.State switch
+    {
+        McpUsageState.Loading => "MCP 用量读取中…",
+        McpUsageState.Available => $"MCP 活跃日  {value.Used} / {value.Limit}",
+        McpUsageState.Unlimited => $"MCP 活跃日  {value.Used} 天 · 无限制",
+        McpUsageState.Failed => "MCP 用量读取失败",
+        _ => "暂无 MCP 用量"
+    };
     protected override void Dispose(bool disposing) { if (disposing) { nameFont.Dispose(); subFont.Dispose(); badgeFont.Dispose(); } base.Dispose(disposing); }
 }
 

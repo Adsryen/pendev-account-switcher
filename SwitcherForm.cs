@@ -31,13 +31,24 @@ internal sealed class SwitcherForm : Form
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
     private Catalog? state;
     private bool savedOnly, busy;
+    private readonly McpUsageClient mcpUsageClient;
+    private readonly bool ownsMcpUsageClient;
+    private readonly Func<Guid, CancellationToken, Task<McpUsageDisplay>> usageLoader;
+    private readonly Dictionary<Guid, McpUsageDisplay> usage = [];
+    private readonly Dictionary<Guid, DateTimeOffset> usageUpdated = [];
+    private readonly HashSet<Guid> usageLoading = [];
+    private readonly CancellationTokenSource usageCancellation = new();
+    private int usageRevision;
     private static Label LabelOf(float size, bool bold = false) => new() { Font = Look.Font(size, bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Look.Ink };
 
     private readonly string windowPlacementFile;
 
-    public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null)
+    public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null,
+        McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
+        this.mcpUsageClient = mcpUsageClient ?? new McpUsageClient(); ownsMcpUsageClient = mcpUsageClient == null;
+        this.usageLoader = usageLoader ?? LoadUsageAsync;
         this.windowPlacementFile = windowPlacementFile ?? WindowPlacementStore.DefaultPath;
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
@@ -72,7 +83,8 @@ internal sealed class SwitcherForm : Form
         add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
         clock.Tick += (_, _) => { Appearance.Refresh(); UpdateState(); }; Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
-        FormClosed += (_, _) => clock.Dispose(); FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+        FormClosed += (_, _) => { clock.Dispose(); usageCancellation.Cancel(); usageCancellation.Dispose(); if (ownsMcpUsageClient) this.mcpUsageClient.Dispose(); };
+        FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
         using (var icon = new Icon(resource)) Icon = (Icon)icon.Clone();
         FormClosing += async (_, e) => {
@@ -164,7 +176,7 @@ internal sealed class SwitcherForm : Form
         int contentWidth = cards.LogicalWidth() - 2;
         if (contentWidth < 1 || cards.Height < 1) return;
         bool empty = deck.Controls.Count == 0 || deck.Controls[0] is not AccountCard;
-        int itemHeight = savedOnly ? 73 : 133, gap = savedOnly ? 8 : 15;
+        int itemHeight = savedOnly ? 104 : 148, gap = savedOnly ? 10 : 15;
         int HeightFor(int columns) => empty ? 115 : (deck.Controls.Count + columns - 1) / columns * (itemHeight + gap) - gap;
         int ColumnCount() => !savedOnly && contentWidth >= 515 ? 2 : 1;
         int columns = ColumnCount();
@@ -214,21 +226,61 @@ internal sealed class SwitcherForm : Form
             foreach (var slot in found)
             {
                 bool active = slot.Id == state.Active;
+                var initialUsage = usage.TryGetValue(slot.Id, out var knownUsage) ? knownUsage :
+                    (slot.Email != null || slot.Snapshot.HasValue || active ? McpUsageDisplay.Loading : McpUsageDisplay.Unavailable);
                 var card = new AccountCard(slot, active, slot.Id == state.Previous,
                     async () => { if (active) { try { launch(); } catch (Exception e) { ShowFailure(e); } } else await SwitchSelected(slot.Id); }, () => EditName(slot), savedOnly);
+                card.SetUsage(initialUsage);
                 card.MouseWheel += ScrollCards;
                 foreach (Control action in card.Controls) action.Enter += (_,_) => RevealCard(card);
                 deck.Controls.Add(card);
             }
             if (found.Count == 0) deck.Controls.Add(new EmptyAccounts(query.Length > 0));
             PositionCards();
+            QueueUsage(found);
         }
         finally { Appearance.Apply(deck); deck.ResumeLayout(); }
         UpdateState();
     }
+
+    private void QueueUsage(IEnumerable<Slot> slots)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var slot in slots)
+        {
+            if (usageLoading.Contains(slot.Id) || usageUpdated.TryGetValue(slot.Id, out var updated) && now - updated < TimeSpan.FromMinutes(5)) continue;
+            usageLoading.Add(slot.Id);
+            usage[slot.Id] = McpUsageDisplay.Loading;
+            _ = RefreshUsageAsync(slot.Id, usageRevision);
+        }
+    }
+
+    private async Task RefreshUsageAsync(Guid account, int revision)
+    {
+        McpUsageDisplay result;
+        try { result = await usageLoader(account, usageCancellation.Token); }
+        catch (OperationCanceledException) when (usageCancellation.IsCancellationRequested) { return; }
+        catch (Exception e) { result = McpUsageDisplay.Failed(e.Message); }
+        if (revision != usageRevision || IsDisposed || Disposing) return;
+        void Apply()
+        {
+            usageLoading.Remove(account); usage[account] = result; usageUpdated[account] = DateTimeOffset.UtcNow;
+            deck.Controls.OfType<AccountCard>().FirstOrDefault(card => card.Account.Id == account)?.SetUsage(result);
+        }
+        if (InvokeRequired) BeginInvoke(Apply); else Apply();
+    }
+
+    private async Task<McpUsageDisplay> LoadUsageAsync(Guid account, CancellationToken cancellationToken)
+    {
+        var credential = store.ReadSessionCredential(account);
+        return credential == null ? McpUsageDisplay.Unavailable : await mcpUsageClient.LoadAsync(credential.Token, cancellationToken);
+    }
     private void Reload()
     {
-        try { state = store.Read(); RenderCards(); }
+        try
+        {
+            state = store.Read(); usageRevision++; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); RenderCards();
+        }
         catch (Exception e) { state = null; current.Text = "读取失败"; RenderCards(); ShowFailure(e); }
         UpdateState();
     }

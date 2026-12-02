@@ -10,6 +10,7 @@ internal sealed record Slot(Guid Id, string Name, string? Email = null, Guid? Sn
     string? ProtectedKey = null, string? Password = null, string? ProtectedPassword = null);
 internal sealed record Handoff(Guid Source, Guid Target, int FromMask, int ToMask, bool Loading);
 internal sealed record Catalog(int Version, Guid Active, Guid? Previous, List<Slot> Slots, Handoff? Pending);
+internal sealed record PenSessionCredential(string Email, string Token);
 
 // Pen owns both session formats. Only move complete files, on the same volume.
 internal sealed class ProfileStore
@@ -118,6 +119,35 @@ internal sealed class ProfileStore
     }
 
     public Catalog Read() { using var guard = Lock(); return Load(); }
+
+    internal PenSessionCredential? ReadSessionCredential(Guid account)
+    {
+        using var guard = Lock();
+        var state = Load();
+        var slot = state.Slots.SingleOrDefault(s => s.Id == account);
+        if (slot == null) return null;
+        var candidates = new List<string>();
+        if (state.Active == account) candidates.Add(Path.Combine(root, SessionFiles[0]));
+        if (slot.Snapshot is Guid snapshot) candidates.Add(Path.Combine(SnapshotPath(snapshot), SessionFiles[0]));
+        else if (state.Active != account) candidates.Add(Path.Combine(SlotPath(account), SessionFiles[0]));
+        foreach (var path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Exists(path, false)) continue;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (stream.Length > 4 * 1024 * 1024) continue;
+                using var json = JsonDocument.Parse(stream);
+                var rootElement = json.RootElement;
+                if (!rootElement.TryGetProperty("email", out var emailValue) || !rootElement.TryGetProperty("token", out var tokenValue)) continue;
+                string? email = emailValue.GetString()?.Trim(), token = tokenValue.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(email) && !string.IsNullOrWhiteSpace(token)) return new(email, token);
+            }
+            catch (JsonException) { }
+            catch (IOException) { }
+        }
+        return null;
+    }
 
     internal void SetDeveloperKey(Guid account, string? key, string? organization)
     {

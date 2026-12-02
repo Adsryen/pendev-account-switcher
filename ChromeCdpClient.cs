@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace PenAccounts;
 
@@ -9,6 +10,8 @@ internal enum VerificationCodeResult { Accepted, ProfileRequired, Expired }
 
 internal sealed class ChromeCdpClient : IAsyncDisposable
 {
+    private const string DeviceCompletionPattern = "device.{0,24}(authorized|connected|approved|complete|success)|authorization.{0,24}(complete|success)|设备.{0,16}(授权|连接).{0,12}(成功|完成)|已授权|可以关闭";
+    private const string DeviceSignedInPattern = "你已登录|已登录|返回\\s*pen\\.dev\\s*app|return\\s+to\\s+pen\\.dev\\s+app|already\\s+signed\\s+in";
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(10) };
     private readonly ClientWebSocket socket = new();
     private Process? process;
@@ -214,12 +217,19 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled;const path=location.pathname;" +
         "const text=(document.body?.innerText||'').replace(/\\s+/g,' ').trim();" +
         "if(path==='/login'||document.querySelector('#otp-email,input[type=email]'))return JSON.stringify({action:'login',url:location.href});" +
-        "if(/(device.{0,24}(authorized|connected|approved|complete|success)|authorization.{0,24}(complete|success)|设备.{0,16}(授权|连接).{0,12}(成功|完成)|已授权|可以关闭)/i.test(text))return JSON.stringify({action:'complete',url:location.href});" +
+        "const explicitComplete=new RegExp(" + JsonSerializer.Serialize(DeviceCompletionPattern) + ",'i').test(text);" +
+        "const signedInComplete=path.startsWith('/login/device')&&![...document.querySelectorAll('input')].some(visible)&&new RegExp(" + JsonSerializer.Serialize(DeviceSignedInPattern) + ",'i').test(text);" +
+        "if(explicitComplete||signedInComplete)return JSON.stringify({action:'complete',url:location.href});" +
         "if(!path.startsWith('/login/device'))return JSON.stringify({action:'complete',url:location.href});" +
         "const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
         "const target=controls.find(x=>/(authorize|approve|allow|confirm|connect|continue|授权|批准|允许|确认|连接|继续)/i.test((x.innerText||x.textContent||'').trim()));" +
         (click ? "if(target){const label=(target.innerText||target.textContent||'').trim();target.click();return JSON.stringify({action:'clicked',label,url:location.href});}" : "") +
         "return JSON.stringify({action:'waiting',label:target?(target.innerText||target.textContent||'').trim():'',url:location.href,text:text.slice(0,240)});})()";
+
+    internal static bool IsDeviceAuthorizationComplete(string path, string text, bool hasInput) =>
+        Regex.IsMatch(text, DeviceCompletionPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+        (path.StartsWith("/login/device", StringComparison.Ordinal) && !hasInput &&
+         Regex.IsMatch(text, DeviceSignedInPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
 
     private static string InputSetter(string expression, string value) =>
         "const input=" + expression + "; if(!input) throw new Error('input not found');" +

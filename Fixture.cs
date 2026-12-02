@@ -77,7 +77,8 @@ internal static class Fixture
             var windowFile = Path.Combine(temp.FullName, "window.json");
             File.WriteAllText(uiLive, A);
             int launched = 0;
-            using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile))
+            using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile,
+                usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5))))
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
@@ -127,6 +128,7 @@ internal static class Fixture
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
                 var deck = components.OfType<AccountCard>().ToList();
                 Check(deck.Count == 2, "UI startup");
+                Check(deck.All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"), "account card MCP usage");
                 var search = components.OfType<TextBox>().Single();
                 search.Text = "missing";
                 Check(!Descendants(form).OfType<AccountCard>().Any(), "search empty state");
@@ -140,7 +142,8 @@ internal static class Fixture
             }
             var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException("window placement was not saved on close");
             Check(savedWindow is { Width: >= 750, Height: >= 500 }, "window placement dimensions");
-            using (var restored = new SwitcherForm(uiStore, () => false, () => { }, windowPlacementFile: windowFile))
+            using (var restored = new SwitcherForm(uiStore, () => false, () => { }, windowPlacementFile: windowFile,
+                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable)))
                 Check(restored.StartPosition == FormStartPosition.Manual && restored.Bounds.Size == savedWindow.Bounds.Size, "window placement was not restored");
             var area = Screen.PrimaryScreen!.WorkingArea;
             var normalized = WindowPlacementStore.Normalize(new WindowPlacement(1, -50000, -50000, 120, 100, true), new Size(750, 500), [area], area);
@@ -172,7 +175,8 @@ internal static class Fixture
             history.RecordCurrent();
             File.WriteAllText(activeFile, A.Replace("a@example.invalid", "guest@example.invalid"));
             int opens = 0;
-            using (var window = new SwitcherForm(history, () => false, () => opens++, windowPlacementFile: Path.Combine(temp.FullName, "history-window.json")))
+            using (var window = new SwitcherForm(history, () => false, () => opens++, windowPlacementFile: Path.Combine(temp.FullName, "history-window.json"),
+                usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 4, 5))))
             {
                 window.Opacity = 0; window.ShowInTaskbar = false; window.Show(); Application.DoEvents();
                 var controls = Descendants(window).ToList();
@@ -361,6 +365,8 @@ internal static class Fixture
                 ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("InputEvent") &&
                 ChromeCdpClient.DeviceAuthorizationScript(true).Contains("target.click()") &&
                 ChromeCdpClient.DeviceAuthorizationScript(true).Contains("/login/device") &&
+                ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录 返回 pen.dev app，它会自动完成登录。", false) &&
+                !ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录", true) &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("new-password") &&
@@ -370,6 +376,24 @@ internal static class Fixture
             Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit) &&
                 generatedName.StartsWith("Pen User ", StringComparison.Ordinal) && generatedName.Length == 15, "generated registration credentials");
             logs.Add("PASS Pen device authorization parsing, device ID and Chrome email/code scripts");
+
+            int usageCalls = 0;
+            var usageHandler = new StubHandler(request =>
+            {
+                usageCalls++;
+                if (request.RequestUri!.AbsolutePath == "/user/workspaces")
+                    return Json(HttpStatusCode.OK, "{\"organizations\":[{\"id\":\"org-fixture\",\"isPersonal\":true}]}");
+                return Json(HttpStatusCode.OK, "{\"allowed\":true,\"isMetered\":true,\"limit\":5,\"remaining\":2}");
+            });
+            using (var usageHttp = new HttpClient(usageHandler))
+            using (var usageClient = new McpUsageClient(usageHttp, "https://api.example.invalid"))
+            {
+                var usageResult = usageClient.LoadAsync("fixture-session-token", CancellationToken.None).GetAwaiter().GetResult();
+                var unlimited = McpUsageClient.Parse("{\"isMetered\":false,\"used\":8}");
+                Check(usageCalls == 2 && usageResult is { State: McpUsageState.Available, Used: 3, Limit: 5 } &&
+                    unlimited is { State: McpUsageState.Unlimited, Used: 8 }, "MCP usage parsing");
+            }
+            logs.Add("PASS MCP active-day usage request, remaining fallback and unlimited parsing");
 
             var importedRoot = temp.CreateSubdirectory("imported").FullName;
             File.WriteAllText(Path.Combine(importedRoot, Modern), A);
