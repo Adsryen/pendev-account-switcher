@@ -20,17 +20,20 @@ internal sealed class McpBridge : IAsyncDisposable
     private readonly string command;
     private readonly IReadOnlyList<string> arguments;
     internal string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-    internal string Endpoint => app.Urls.Single() + "/mcp";
+    internal int ListeningPort => new Uri(app.Urls.Single()).Port;
+    internal string Endpoint => published?.AbsoluteUri ?? (app.Urls.Single() + "/mcp");
+    private readonly Uri? published;
 
-    private McpBridge(string command, IReadOnlyList<string> arguments, int port)
+    private McpBridge(string command, IReadOnlyList<string> arguments, int port, Uri? published)
     {
+        this.published = published;
         this.command = command;
         this.arguments = arguments;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => {
-            k.Listen(IPAddress.Loopback, port);
+            k.Listen(published == null ? IPAddress.Loopback : IPAddress.Any, port);
             k.Limits.MaxRequestBodySize = 4 * 1024 * 1024;
             k.Limits.MaxConcurrentConnections = 32;
         });
@@ -42,9 +45,11 @@ internal sealed class McpBridge : IAsyncDisposable
         app.Use(async (http, next) => {
             var req = http.Request;
             if (!string.Equals(req.Host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(req.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+                !string.Equals(req.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(req.Host.Host, published?.Host, StringComparison.OrdinalIgnoreCase))
             { http.Response.StatusCode = 403; return; }
-            if (req.Headers.TryGetValue("Origin", out var origin) && !string.Equals(origin, "http://" + req.Host, StringComparison.OrdinalIgnoreCase))
+            if (req.Headers.TryGetValue("Origin", out var origin) && !string.Equals(origin, "http://" + req.Host, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(origin, published?.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
             { http.Response.StatusCode = 403; return; }
             var auth = req.Headers.Authorization.ToString();
             if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(auth), Encoding.ASCII.GetBytes("Bearer " + Token)))
@@ -54,9 +59,9 @@ internal sealed class McpBridge : IAsyncDisposable
         app.MapMcp("/mcp");
     }
 
-    internal static async Task<McpBridge> Start(string command, IReadOnlyList<string> args, int port)
+    internal static async Task<McpBridge> Start(string command, IReadOnlyList<string> args, int port, Uri? published = null)
     {
-        var bridge = new McpBridge(command, args, port);
+        var bridge = new McpBridge(command, args, port, published);
         try { await bridge.app.StartAsync().ConfigureAwait(false); return bridge; }
         catch { await bridge.DisposeAsync(); throw; }
     }

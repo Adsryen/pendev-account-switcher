@@ -5,7 +5,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.0.1</Version>
+    <Version>0.0.2</Version>
+    <ApplicationIcon>assets/pen.ico</ApplicationIcon>
     <Authors>Adsryen</Authors>
     <RepositoryUrl>https://github.com/Adsryen/pendev-account-switcher</RepositoryUrl>
     <Company>Adsryen</Company>
@@ -17,6 +18,7 @@
     <RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="assets/pen.ico" LogicalName="PenAccounts.pen.ico" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
   </ItemGroup>
 </Project>

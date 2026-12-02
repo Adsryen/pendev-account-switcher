@@ -1,6 +1,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Pen Account Switcher" Manufacturer="Adsryen" Version="$(Version)"
            UpgradeCode="D3BC09B5-9221-4124-998E-BDF5F08C3EE7" Scope="perMachine" Language="1033">
+    <Icon Id="PenIcon.exe" SourceFile="assets/pen.ico" />
+    <Property Id="ARPPRODUCTICON" Value="PenIcon.exe" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Pen Account Switcher is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <StandardDirectory Id="ProgramMenuFolder" />
@@ -8,7 +10,7 @@
       <Directory Id="INSTALLFOLDER" Name="Pen Account Switcher">
         <Component Id="Application" Guid="E3D7C871-A65B-49D6-ADD2-4381BE90B129">
           <File Id="SwitcherExe" Source="$(PublishDir)\PenAccountSwitcher.exe" KeyPath="yes">
-            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Pen Account Switcher" Advertise="yes" WorkingDirectory="INSTALLFOLDER" />
+            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Pen Account Switcher" Advertise="yes" Icon="PenIcon.exe" WorkingDirectory="INSTALLFOLDER" />
           </File>
         </Component>
       </Directory>

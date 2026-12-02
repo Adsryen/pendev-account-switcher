@@ -79,6 +79,19 @@ internal static class Fixture
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
                 var components = Descendants(form).ToList();
+                var nav = components.OfType<Button>().Single(x => x.Text == "MCP");
+                nav.PerformClick();
+                var page = Descendants(form).OfType<McpPage>().Single();
+                Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
+                var bind = Descendants(page).OfType<ComboBox>().Single();
+                Check(bind.Text == "127.0.0.1", "default binding");
+                bind.SelectedIndex = 1;
+                components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
+                Check(!page.Visible, "return to accounts");
+                nav.PerformClick();
+                Check(page.Visible && bind.Text == "0.0.0.0", "page state survives tab switch");
+                components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
+                logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
                 var deck = components.OfType<AccountCard>().ToList();
                 Check(deck.Count == 2, "UI startup");
                 var search = components.OfType<TextBox>().Single();
@@ -169,15 +182,16 @@ internal static class Fixture
                 Check(entry.GetProperty("args").EnumerateArray().Select(s => s.GetString()).SequenceEqual(
                     new[] { "--app", "desktop" }), "desktop args");
             }
-            using (var dialog = new McpConfigDialog(detected, text => copied = text))
+            using (var dialog = new Form())
             {
+                dialog.Controls.Add(new McpPage(() => detected, text => copied = text));
                 dialog.Opacity = 0; dialog.ShowInTaskbar = false; dialog.Show();
                 Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").PerformClick();
-                Check(copied == detected.Json && copied == Descendants(dialog).OfType<TextBox>().Single().Text, "copy differs from preview");
+                Check(copied == detected.Json && copied == Descendants(dialog).OfType<TextBox>().Single(c => c.AccessibleName == "本机配置 JSON").Text, "copy differs from preview");
             }
             var missing = LocalMcpConfig.Resolve(overrideExe + ".missing", install, install);
             Check(missing.Json == null && missing.Message.Contains("PEN_MCP_EXE"), "missing override");
-            using (var dialog = new McpConfigDialog(missing, _ => throw new Exception("unexpected copy")))
+            using (var dialog = new McpPage(() => missing, _ => throw new Exception("unexpected copy")))
             {
                 Check(!Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").Enabled, "missing exe copy enabled");
             }
@@ -224,6 +238,9 @@ internal static class Fixture
             Check(available.Version > new Version(0, 2, 0) && available.Portable!.AbsolutePath.EndsWith(assets[0].name) && available.Installer!.AbsolutePath.EndsWith(assets[1].name), "release asset mapping");
             Check(Updates.Parse(published.Replace("setup.msi", "source.tar"))!.Installer == null && Updates.Parse(published.Replace("false", "true")) == null, "missing or prerelease update");
             logs.Add("PASS stable version comparison and official ZIP/MSI download selection");
+            Check(McpPage.ClientEndpoint("https://pen.example.invalid:8443").AbsoluteUri == "https://pen.example.invalid:8443/mcp", "advertised endpoint");
+            Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://0.0.0.0:17834/mcp"), "wildcard copied to client");
+            logs.Add("PASS advertised endpoint accepts mapped authority and excludes wildcard URL");
             logs.Add("RESULT PASS");
             return 0;
         }

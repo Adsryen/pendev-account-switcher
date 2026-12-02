@@ -13,8 +13,9 @@ internal sealed class SwitcherForm : Form
         status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
     private readonly ActionButton settings = new("设置与关于", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
     private readonly RoundedPanel bar = new();
-    private readonly ActionButton mcp = new("本机 MCP 配置", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
-    private readonly ActionButton bridge = new("远程 MCP 代理", "swap") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton mcp = new("MCP", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private McpPage? mcpPage;
+    private bool closeAfterStop;
     private readonly Panel deck = new();
     private readonly VScrollBar scroll = new() { Visible = false };
     private readonly Label hint = LabelOf(9.5f);
@@ -40,7 +41,7 @@ internal sealed class SwitcherForm : Form
         record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
-        rail.Controls.AddRange([brand, railTitle, all, saved, mcp, bridge, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
+        rail.Controls.AddRange([brand, railTitle, all, saved, mcp, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
         hint.Text = "搜索账号"; hint.BackColor = Color.White; hint.ForeColor = Look.Muted; hint.Click += (_, _) => search.Focus();
         bar.Controls.AddRange([search,hint]);
         cards.Controls.AddRange([deck,scroll]);
@@ -49,12 +50,19 @@ internal sealed class SwitcherForm : Form
         rail.Paint += (_, e) => PaintRail(e.Graphics);
         bar.Paint += (_, e) => { var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; var b = bar.ClientRectangle; b.Inflate(-1, -1); Look.Surface(g, b, bar.U(9), Color.White, search.Focused ? Look.Purple : Look.Edge); Look.Glyph(g, "search", bar.R(14, 11, 18, 18), Look.Muted); };
         all.Click += (_, _) => SetFilter(false); saved.Click += (_, _) => SetFilter(true);
-        bridge.Click += (_, _) => { using var dialog = new BridgeDialog(); dialog.ShowDialog(this); };
         settings.Click += (_, _) => { using var dialog = new SettingsDialog(); dialog.ShowDialog(this); };
         mcp.Click += (_, _) =>
         {
-            using var dialog = new McpConfigDialog(LocalMcpConfig.Detect(), Clipboard.SetText);
-            dialog.ShowDialog(this);
+            if (mcpPage == null)
+            {
+                mcpPage = new McpPage(LocalMcpConfig.Detect, Clipboard.SetText) { Bounds = main.Bounds };
+                Controls.Add(mcpPage);
+                Appearance.Apply(mcpPage);
+            }
+            main.Visible = false;
+            mcpPage.Show();
+            mcpPage.BringToFront();
+            UpdateNavigation();
         };
         search.TextChanged += (_,_) => RenderCards();
         search.GotFocus += (_,_) => bar.Invalidate(); search.LostFocus += (_,_) => bar.Invalidate();
@@ -62,9 +70,29 @@ internal sealed class SwitcherForm : Form
         repair.Click += async (_, _) => await SwitchSelected(null, true);
         clock.Tick += (_, _) => { Appearance.Refresh(); UpdateState(); }; Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
         FormClosed += (_, _) => clock.Dispose(); FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+        using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
+        using (var icon = new Icon(resource)) Icon = (Icon)icon.Clone();
+        FormClosing += async (_, e) => {
+            if (e.Cancel || closeAfterStop || mcpPage?.NeedsShutdown != true) return;
+            e.Cancel = true;
+            if (!Enabled) return;
+            Enabled = false;
+            try { await mcpPage.Shutdown(); }
+            finally { closeAfterStop = true; BeginInvoke(Close); }
+        };
         Resize += (_, _) => Arrange(); DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
-        KeyPreview = true; KeyDown += (_, e) => { if (e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; } };
+        KeyPreview = true; KeyDown += (_, e) => { if (main.Visible && e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; } };
         Arrange();
+    }
+    private void UpdateNavigation()
+    {
+        bool inMcp = mcpPage?.Visible == true;
+        foreach (var (button, selected) in new[] { (mcp, inMcp), (all, !inMcp && !savedOnly), (saved, !inMcp && savedOnly) })
+        {
+            button.Fill = selected ? Color.FromArgb(69, 60, 91) : Look.Deep;
+            button.Ink = selected ? Color.White : Color.FromArgb(206, 201, 217);
+            button.Invalidate();
+        }
     }
     private void PaintRail(Graphics g)
     {
@@ -81,8 +109,8 @@ internal sealed class SwitcherForm : Form
         brand.Text = rw < 180 ? "Pen" : "Pen / 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
         all.Bounds = rail.R(12, 116, rw - 24, 37); saved.Bounds = rail.R(12, 156, rw - 24, 37);
         mcp.Bounds = rail.R(12, 196, rw - 24, 37);
-        bridge.Bounds = rail.R(12, 236, rw - 24, 37);
-        settings.Bounds = rail.R(12, 276, rw - 24, 37);
+        settings.Bounds = rail.R(12, 236, rw - 24, 37);
+        if (mcpPage != null) mcpPage.Bounds = main.Bounds;
         currentCaption.Bounds = rail.R(22, h - 125, rw - 40, 19); current.Bounds = rail.R(22, h - 102, rw - 42, 31); back.Bounds = rail.R(10, h - 57, rw - 20, 38);
         int mw = w - rw, pad = mw < 630 ? 20 : 32, inner = mw - pad * 2;
         title.Bounds = main.R(pad, 25, inner - 145, 52); subtitle.Bounds = main.R(pad + 1, 82, inner, 23);
@@ -97,6 +125,8 @@ internal sealed class SwitcherForm : Form
     }
     private void SetFilter(bool history)
     {
+        mcpPage?.Hide();
+        main.Show();
         savedOnly = history; RenderCards();
     }
     private void PositionCards()
@@ -141,8 +171,7 @@ internal sealed class SwitcherForm : Form
             while (deck.Controls.Count > 0) deck.Controls[0].Dispose();
             title.Text = savedOnly ? "已记录账号" : "账号库";
             subtitle.Text = savedOnly ? "从保存的登录会话切回账号。" : "管理本机 Pen 的登录账号与配置。";
-            foreach (var (button, on) in new[] { (all, !savedOnly), (saved, savedOnly) })
-            { button.Fill = on ? Color.FromArgb(69, 60, 91) : Look.Deep; button.Ink = on ? Color.White : Color.FromArgb(206, 201, 217); button.Invalidate(); }
+            UpdateNavigation();
             if (state == null) return;
             current.Text = state.Pending != null ? "等待恢复" : state.Slots.First(s => s.Id == state.Active).Name;
             string query = search.Text.Trim();
