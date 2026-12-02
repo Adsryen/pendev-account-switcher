@@ -30,7 +30,7 @@
 
 ## 编译与自测
 
-在项目目录执行 `dotnet publish -c Release -o dist\dev`。验证发布版时运行 `PenAccountSwitcher.exe --self-test <报告绝对路径>`。报告应使用新的文件名。自测在临时目录使用模拟账号，覆盖切换、恢复、文件冲突和窗口按钮。真实账号首次登录由使用者在 Pen 客户端完成。
+在项目目录执行 `dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist`。`dist` 仅保留当前构建，生成新构建前先清理旧内容。验证发布版时运行 `PenAccountSwitcher.exe --self-test <报告绝对路径>`。报告应使用新的文件名。自测在临时目录使用模拟账号，覆盖切换、恢复、文件冲突和窗口按钮。真实账号首次登录由使用者在 Pen 客户端完成。
 
 账号列表和切换交互参考 [Kiro Account Manager](https://github.com/hj01857655/kiro-account-manager)。文件适配根据本机 Pen 程序独立实现。
 
@@ -47,4 +47,4 @@ git push origin v0.0.2
 
 CI 将标签写入程序版本，在 Windows x64 上构建自包含程序并运行自测。通过后会发布便携 ZIP、MSI 和 `SHA256SUMS.txt`。每次正式发布使用一个新的三段式标签。MSI 支持升级安装。
 
-在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.2` 可在 `dist/0.0.2` 生成同一组文件。
+在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.2` 会清理 `dist` 并在其根目录生成最新的 ZIP、MSI 和 `SHA256SUMS.txt`。

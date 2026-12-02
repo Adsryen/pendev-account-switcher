@@ -6,8 +6,18 @@ if ($Tag -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { t
 $version = $Tag.TrimStart('v')
 $parsed = [version]$version
 if ($parsed.Major -gt 255 -or $parsed.Minor -gt 255 -or $parsed.Build -gt 65535) { throw 'Version exceeds Windows Installer limits.' }
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $root "dist/$version" }
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
 $destination = [IO.Directory]::CreateDirectory($OutputDirectory).FullName
+$destinationRoot = [IO.Path]::GetPathRoot($destination)
+if ($destination.TrimEnd('\') -eq $destinationRoot.TrimEnd('\') -or $destination.TrimEnd('\') -eq [IO.Path]::GetFullPath($root).TrimEnd('\')) {
+    throw "Refusing to clear unsafe output directory $destination"
+}
+foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($destination)) {
+    $resolvedEntry = [IO.Path]::GetFullPath($entry)
+    if (!$resolvedEntry.StartsWith($destination.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Output entry escaped destination: $resolvedEntry" }
+    if ([IO.Directory]::Exists($resolvedEntry)) { [IO.Directory]::Delete($resolvedEntry, $true) }
+    else { [IO.File]::Delete($resolvedEntry) }
+}
 $work = [IO.Directory]::CreateTempSubdirectory('pen-package-').FullName
 $publish = Join-Path $work 'app'
 $stem = "PenAccountSwitcher-$version-win-x64"
@@ -33,7 +43,7 @@ try {
     $sums = Join-Path $work SHA256SUMS.txt
     @($zip, $msi) | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($_) } | Set-Content -Encoding ascii $sums
     Copy-Item -LiteralPath $zip,$msi,$sums -Destination $destination
-    Write-Output "Built $version in $destination"
+    Write-Output "Replaced local artifacts with $version in $destination"
 } finally {
     Pop-Location
     $basePath = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
