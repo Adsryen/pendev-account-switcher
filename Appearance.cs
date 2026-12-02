@@ -12,7 +12,7 @@ internal static class Appearance
     internal static ThemeChoice Choice { get; private set; } = ThemeChoice.System;
     internal static bool Dark { get; private set; }
     private static readonly (Color Light, Color Dark)[] Fills = [
-        (Look.Canvas, Color.FromArgb(25,24,31)), (Color.White, Color.FromArgb(38,36,46)),
+        (Look.Code, Color.FromArgb(30,29,38)), (Look.Canvas, Color.FromArgb(25,24,31)), (Color.White, Color.FromArgb(38,36,46)),
         (Look.Deep, Color.FromArgb(19,18,25)), (Look.Edge, Color.FromArgb(79,76,92)),
         (Look.Lilac, Color.FromArgb(66,51,87)), (Color.FromArgb(239,237,244), Color.FromArgb(65,62,75)),
         (Color.FromArgb(229,245,237), Color.FromArgb(35,66,52)), (Look.Purple, Color.FromArgb(110,79,181)) ];
@@ -72,6 +72,8 @@ internal static class Appearance
                 f.BackColor = Fill(Look.Canvas); f.ForeColor = Ink(Look.Ink);
                 if (f.IsHandleCreated) { int value = Dark ? 1 : 0; DwmSetWindowAttribute(f.Handle, 20, ref value, sizeof(int)); }
                 break;
+            case TextBoxBase box when box.BackColor == Look.Code || box.BackColor == Fill(Look.Code) || box.Parent?.BackColor == Fill(Look.Code):
+                c.BackColor = Fill(Look.Code); c.ForeColor = Ink(Look.Ink); break;
             case TextBoxBase or ComboBox or NumericUpDown:
                 c.BackColor = Fill(Color.White); c.ForeColor = Ink(Look.Ink); break;
             case Button b when b is not ActionButton:

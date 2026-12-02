@@ -90,6 +90,22 @@ internal static class Fixture
                 Check(!page.Visible, "return to accounts");
                 nav.PerformClick();
                 Check(page.Visible && bind.Text == "0.0.0.0", "page state survives tab switch");
+                var settingsNav = components.OfType<ActionButton>().Single(x => x.Text == "设置与关于");
+                settingsNav.PerformClick();
+                var settings = Descendants(form).OfType<SettingsPage>().Single();
+                Check(form.OwnedForms.Length == 0 && settings.Visible && !page.Visible && settingsNav.SelectedTab, "inline settings navigation");
+                foreach (var size in new[] { form.MinimumSize, new Size(1120, 740) }) {
+                    form.Size = size; Application.DoEvents();
+                    Check(!settings.HorizontalScroll.Visible && settings.Right <= form.ClientSize.Width + 1, "settings width after resize");
+                    var choices = Descendants(settings).OfType<ThemeTile>().ToArray();
+                    Check(choices.Length == 3 && choices.All(x => x.Width >= x.U(65)) && choices.Count(x => x.Checked) == 1, "theme preview layout");
+                    nav.PerformClick();
+                    Check(!page.HorizontalScroll.Visible && bind.Text == "0.0.0.0", "MCP settings and width after resize");
+                    settingsNav.PerformClick();
+                    Check(ReferenceEquals(settings, Descendants(form).OfType<SettingsPage>().Single()), "settings page reused");
+                }
+                Check(Descendants(settings).OfType<LinkLabel>().Count() == 3 && Descendants(settings).Any(c => c.Text == $"v{Updates.Current}"), "about project and version");
+                logs.Add("PASS inline settings, active tab, theme previews and narrow/wide layouts");
                 components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
                 var deck = components.OfType<AccountCard>().ToList();
@@ -224,12 +240,6 @@ internal static class Fixture
                 Check(Appearance.ReadPreference(themeFile) == choice, "theme persistence");
                 Check(Appearance.Resolve(choice, true) == (choice != ThemeChoice.Light) &&
                     Appearance.Resolve(choice, false) == (choice == ThemeChoice.Dark), "system theme mapping");
-            }
-            using (var about = new SettingsDialog())
-            {
-                about.Opacity = 0; about.ShowInTaskbar = false; about.Show(); Application.DoEvents();
-                var children = Descendants(about).ToArray();
-                Check(children.OfType<ComboBox>().Single().Items.Count == 3 && children.Any(c => c.Text.Contains(Updates.Current.ToString())), "settings dialog");
             }
             logs.Add("PASS settings, three theme choices, follow-system and persistence");
             var assets = new[] { new { name = "PenAccountSwitcher-0.10.0-win-x64-portable.zip" }, new { name = "PenAccountSwitcher-0.10.0-win-x64-setup.msi" } };

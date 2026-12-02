@@ -4,54 +4,50 @@ using System.Text.Json;
 
 namespace PenAccounts;
 
-internal sealed class McpPage : UserControl
+internal sealed class McpPage : WorkspacePage
 {
     private readonly Func<LocalMcpConfig> detect;
     private readonly Action<string> copy;
-    private readonly TextBox preview = new() { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Height = 128, AccessibleName = "本机配置 JSON" };
+    private readonly TextBox preview = new() { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = new Font("Consolas", 9f), TabStop = true, AccessibleName = "本机配置 JSON" };
     private readonly Label source = Caption(), status = Caption(), help = Caption();
     private readonly ComboBox listen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 126, AccessibleName = "监听地址" };
     private readonly NumericUpDown port = new() { Minimum = 1024, Maximum = 65535, Value = 17834, Width = 80, AccessibleName = "监听端口" };
     private readonly TextBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
-    private readonly ActionButton local = new("复制配置"), toggle = new("启动代理"), remote = new("复制远程配置");
+    private readonly ActionButton local = Action("复制配置", "copy", 108, true), toggle = Action("启动代理", "plug", 110, true), remote = Action("复制远程配置", "copy", 146);
     private McpBridge? service;
     private Task change = Task.CompletedTask;
     internal bool NeedsShutdown => service != null || !change.IsCompleted;
 
     internal McpPage(Func<LocalMcpConfig> detect, Action<string> copy)
+        : base("MCP 连接", "复制桌面客户端的配置，或通过 HTTP 连接本机的 Pen。")
     {
         this.detect = detect;
         this.copy = copy;
         AccessibleName = "MCP 页面";
-        BackColor = Look.Canvas;
-        AutoScroll = true;
-        var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(24, 18, 24, 18) };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        void Add(Control control, int gap = 6)
-        {
-            int row = grid.RowCount++;
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            control.Margin = new Padding(0, 0, 0, gap);
-            grid.Controls.Add(control, 0, row);
-        }
-        Add(new Label { Text = "MCP", Font = Look.Font(22, true), AutoSize = true });
-        Add(Heading("本机配置 · stdio"));
-        Add(source);
-        preview.Dock = DockStyle.Top;
-        Add(preview);
-        var refresh = new ActionButton("重新检测");
-        Add(Row(local, refresh), 16);
-        Add(Heading("远程代理 · Streamable HTTP"));
+        var desktop = Section("本机配置", "terminal", "stdio");
+        Append(desktop, source, 7);
+        var code = new Panel { Dock = DockStyle.Top, Height = 94, Padding = new Padding(10, 7, 4, 7), BackColor = Look.Code };
+        preview.BackColor = Look.Code;
+        code.Controls.Add(preview);
+        Append(desktop, code, 8);
+        var refresh = Action("重新检测", "refresh", 106);
+        Append(desktop, Row(local, refresh));
+        var proxy = Section("远程代理", "plug", "Streamable HTTP");
         listen.Items.AddRange(["127.0.0.1", "0.0.0.0"]);
         listen.SelectedIndex = 0;
-        Add(Row(Field("监听地址"), listen, Field("端口"), port));
-        Add(Field("客户端连接地址"), 2);
-        Add(address);
-        Add(help);
-        Add(Row(toggle, remote));
-        Add(status);
-        Controls.Add(grid);
-        local.Click += (_, _) => Copy(preview.Text, "已复制本机配置。");
+        var fields = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Dock = DockStyle.Top, AutoSize = true };
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        Control[] inputs = [listen, port, address];
+        for (int i = 0; i < inputs.Length; i++) {
+            var field = inputs[i];
+            fields.Controls.Add(Caption(field.AccessibleName!), i, 0);
+            field.Margin = new Padding(0, 4, i == 2 ? 0 : 10, 0);
+            fields.Controls.Add(field, i, 1);
+        }
+        Append(proxy, fields, 7); Append(proxy, help, 7); Append(proxy, Row(toggle, remote)); Append(proxy, status);
+        local.Click += (_, _) => Copy(preview.Text, source, "已复制本机配置。");
         refresh.Click += (_, _) => RefreshLocal();
         listen.SelectedIndexChanged += (_, _) => ResetAddress();
         port.ValueChanged += (_, _) => ResetAddress();
@@ -59,21 +55,13 @@ internal sealed class McpPage : UserControl
         remote.Click += (_, _) => {
             if (service == null) return;
             var cfg = new { name = "pencil", transport = "streamable-http", url = service.Endpoint, headers = new { Authorization = "Bearer " + service.Token } };
-            Copy(JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }), "已复制远程配置，含本次代理令牌。");
+            Copy(JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }), status, "已复制远程配置，含本次代理令牌。");
         };
         remote.Enabled = false;
         status.Text = "代理已停止";
         ResetAddress();
         RefreshLocal();
-    }
-    private static Label Caption() => new() { AutoSize = true, ForeColor = Look.Muted, Dock = DockStyle.Fill };
-    private static Label Heading(string title) => new() { Text = title, Font = Look.Font(12, true), ForeColor = Look.Ink, AutoSize = true };
-    private static Label Field(string text) => new() { Text = text, AutoSize = true, Margin = new Padding(0, 5, 6, 0) };
-    private static FlowLayoutPanel Row(params Control[] children)
-    {
-        var row = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        foreach (var c in children) { if (c is ActionButton) c.Size = new Size(122, 33); row.Controls.Add(c); }
-        return row;
+        FinishLayout();
     }
     private void RefreshLocal()
     {
@@ -97,10 +85,10 @@ internal sealed class McpPage : UserControl
             throw new ArgumentException("请输入客户端可达的 HTTP 或 HTTPS 地址，例如 https://pen.example.com/mcp。");
         return new UriBuilder(uri) { Path = "/mcp" }.Uri;
     }
-    private void Copy(string text, string message)
+    private void Copy(string text, Label feedback, string message)
     {
-        try { copy(text); status.Text = message; }
-        catch (ExternalException) { status.Text = "剪贴板正忙，请重试。"; }
+        try { copy(text); feedback.Text = message; }
+        catch (ExternalException) { feedback.Text = "剪贴板正忙，请重试。"; }
     }
     private async Task Change()
     {

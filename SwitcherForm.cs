@@ -8,19 +8,23 @@ internal sealed class SwitcherForm : Form
     private readonly Func<bool> running;
     private readonly Action launch;
     private readonly Func<Task<bool>> closePen;
-    private readonly Panel rail = new(), main = new(), cards = new() { AccessibleName = "账号卡片" };
+    private readonly Panel rail = new RoundedPanel(), main = new RoundedPanel(), cards = new RoundedPanel() { AccessibleName = "账号卡片" };
     private readonly Label title = LabelOf(24, true), subtitle = LabelOf(9), section = LabelOf(11, true), feedback = LabelOf(9),
         status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
-    private readonly ActionButton settings = new("设置与关于", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton settings = new("设置与关于", "sliders") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
     private readonly RoundedPanel bar = new();
-    private readonly ActionButton mcp = new("MCP", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton mcp = new("MCP", "plug") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
     private McpPage? mcpPage;
+    private SettingsPage? settingsPage;
+    private enum View { Accounts, Saved, Mcp, Settings }
+    private View view;
     private bool closeAfterStop;
     private readonly Panel deck = new();
     private readonly VScrollBar scroll = new() { Visible = false };
-    private readonly Label hint = LabelOf(9.5f);
+    private readonly Label shortcut = LabelOf(8);
+    private readonly Label searchHint = LabelOf(9.5f);
     private readonly TextBox search = new() { BorderStyle = BorderStyle.None, PlaceholderText = "名称或邮箱", AccessibleName = "搜索账号" };
-    private readonly ActionButton all = new("全部账号", "grid"), saved = new("已记录账号", "save"),
+    private readonly ActionButton all = new("全部账号", "users"), saved = new("已记录账号", "archive"),
         record = new("记录当前账号", "save"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
     private Catalog? state;
@@ -42,30 +46,22 @@ internal sealed class SwitcherForm : Form
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
         rail.Controls.AddRange([brand, railTitle, all, saved, mcp, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
-        hint.Text = "搜索账号"; hint.BackColor = Color.White; hint.ForeColor = Look.Muted; hint.Click += (_, _) => search.Focus();
-        bar.Controls.AddRange([search,hint]);
+        shortcut.Text = "Ctrl + F"; shortcut.ForeColor = Look.Muted; shortcut.BackColor = Color.White;
+        searchHint.Text = "搜索"; searchHint.ForeColor = Look.Muted; searchHint.BackColor = Color.White;
+        shortcut.Click += (_, _) => search.Focus(); searchHint.Click += (_, _) => search.Focus();
+        bar.Controls.AddRange([searchHint, search, shortcut]);
         cards.Controls.AddRange([deck,scroll]);
         scroll.ValueChanged += (_,_) => deck.Top = -scroll.Value;
         cards.MouseWheel += ScrollCards; deck.MouseWheel += ScrollCards; Controls.AddRange([rail, main]);
         rail.Paint += (_, e) => PaintRail(e.Graphics);
         bar.Paint += (_, e) => { var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; var b = bar.ClientRectangle; b.Inflate(-1, -1); Look.Surface(g, b, bar.U(9), Color.White, search.Focused ? Look.Purple : Look.Edge); Look.Glyph(g, "search", bar.R(14, 11, 18, 18), Look.Muted); };
-        all.Click += (_, _) => SetFilter(false); saved.Click += (_, _) => SetFilter(true);
-        settings.Click += (_, _) => { using var dialog = new SettingsDialog(); dialog.ShowDialog(this); };
-        mcp.Click += (_, _) =>
-        {
-            if (mcpPage == null)
-            {
-                mcpPage = new McpPage(LocalMcpConfig.Detect, Clipboard.SetText) { Bounds = main.Bounds };
-                Controls.Add(mcpPage);
-                Appearance.Apply(mcpPage);
-            }
-            main.Visible = false;
-            mcpPage.Show();
-            mcpPage.BringToFront();
-            UpdateNavigation();
-        };
+        all.Click += (_, _) => Navigate(View.Accounts);
+        saved.Click += (_, _) => Navigate(View.Saved);
+        settings.Click += (_, _) => Navigate(View.Settings);
+        mcp.Click += (_, _) => Navigate(View.Mcp);
         search.TextChanged += (_,_) => RenderCards();
-        search.GotFocus += (_,_) => bar.Invalidate(); search.LostFocus += (_,_) => bar.Invalidate();
+        search.GotFocus += (_,_) => bar.Invalidate();
+        search.LostFocus += (_,_) => bar.Invalidate();
         add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
         clock.Tick += (_, _) => { Appearance.Refresh(); UpdateState(); }; Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
@@ -86,9 +82,9 @@ internal sealed class SwitcherForm : Form
     }
     private void UpdateNavigation()
     {
-        bool inMcp = mcpPage?.Visible == true;
-        foreach (var (button, selected) in new[] { (mcp, inMcp), (all, !inMcp && !savedOnly), (saved, !inMcp && savedOnly) })
+        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (settings, view == View.Settings), (all, view == View.Accounts), (saved, view == View.Saved) })
         {
+            button.SelectedTab = selected;
             button.Fill = selected ? Color.FromArgb(69, 60, 91) : Look.Deep;
             button.Ink = selected ? Color.White : Color.FromArgb(206, 201, 217);
             button.Invalidate();
@@ -106,39 +102,53 @@ internal sealed class SwitcherForm : Form
     {
         int w = this.LogicalWidth(), h = this.LogicalHeight(), rw = w < 850 ? 168 : 193;
         rail.Bounds = this.R(0, 0, rw, h); main.Bounds = this.R(rw, 0, w - rw, h);
-        brand.Text = rw < 180 ? "Pen" : "Pen / 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
+        brand.Text = rw < 180 ? "Pen" : "Pen 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
         all.Bounds = rail.R(12, 116, rw - 24, 37); saved.Bounds = rail.R(12, 156, rw - 24, 37);
         mcp.Bounds = rail.R(12, 196, rw - 24, 37);
         settings.Bounds = rail.R(12, 236, rw - 24, 37);
         if (mcpPage != null) mcpPage.Bounds = main.Bounds;
+        if (settingsPage != null) settingsPage.Bounds = main.Bounds;
         currentCaption.Bounds = rail.R(22, h - 125, rw - 40, 19); current.Bounds = rail.R(22, h - 102, rw - 42, 31); back.Bounds = rail.R(10, h - 57, rw - 20, 38);
-        int mw = w - rw, pad = mw < 630 ? 20 : 32, inner = mw - pad * 2;
-        title.Bounds = main.R(pad, 25, inner - 145, 52); subtitle.Bounds = main.R(pad + 1, 82, inner, 23);
-        record.Bounds = main.R(mw - pad - 139, 37, 139, 41); bar.Bounds = main.R(pad, 125, inner, 41);
-        search.SetBounds(bar.U(114), Math.Max(1, (bar.Height - search.PreferredHeight) / 2), Math.Max(1, bar.Width - bar.U(126)), search.PreferredHeight);
-        hint.Bounds = bar.R(43, 2, 68, 36);
-        section.Bounds = main.R(pad, 183, inner - 140, 35); add.Bounds = main.R(mw - pad - 110, 183, 110, 34);
-        cards.Bounds = main.R(pad, 229, inner, Math.Max(42, h - 291));
-        feedback.Bounds = main.R(pad, h - 51, inner - 144, 34); status.Bounds = main.R(mw - pad - 137, h - 51, 137, 34);
-        repair.Bounds = main.R(mw - pad - 140, 183, 140, 34);
+        int mw = w - rw, pad = 26, inner = mw - pad * 2;
+        title.Bounds = main.R(pad, 18, inner - 144, 46); subtitle.Bounds = main.R(pad, 67, inner, 23);
+        record.Bounds = main.R(mw - pad - 139, 28, 139, 38);
+        bar.Bounds = main.R(pad, 112, inner - 125, 40);
+        search.SetBounds(bar.U(83), Math.Max(1, (bar.Height - search.PreferredHeight) / 2), Math.Max(1, bar.Width - bar.U(150)), search.PreferredHeight);
+        searchHint.Bounds = bar.R(42, 2, 37, 36); shortcut.Bounds = bar.R(bar.LogicalWidth() - 55, 2, 48, 36);
+        add.Bounds = repair.Bounds = main.R(mw - pad - 114, 112, 114, 40);
+        section.Bounds = main.R(pad, 170, inner, 30);
+        cards.Bounds = main.R(pad, 209, inner, Math.Max(42, h - 259));
+        feedback.Bounds = main.R(pad, h - 43, inner - 144, 33); status.Bounds = main.R(mw - pad - 137, h - 43, 137, 33);
         rail.Invalidate(); PositionCards();
     }
-    private void SetFilter(bool history)
+    private void Navigate(View next)
     {
-        mcpPage?.Hide();
-        main.Show();
-        savedOnly = history; RenderCards();
+        view = next;
+        if (next == View.Mcp && mcpPage == null) mcpPage = Mount(new McpPage(LocalMcpConfig.Detect, Clipboard.SetText));
+        if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage());
+        main.Visible = next is View.Accounts or View.Saved;
+        if (mcpPage != null) mcpPage.Visible = next == View.Mcp;
+        if (settingsPage != null) settingsPage.Visible = next == View.Settings;
+        if (main.Visible) { savedOnly = next == View.Saved; RenderCards(); }
+        UpdateNavigation();
+    }
+    private T Mount<T>(T page) where T : WorkspacePage
+    {
+        page.Visible = false; Controls.Add(page); page.Bounds = main.Bounds; Appearance.Apply(page);
+        return page;
     }
     private void PositionCards()
     {
         int contentWidth = cards.LogicalWidth() - 2;
         if (contentWidth < 1 || cards.Height < 1) return;
         bool empty = deck.Controls.Count == 0 || deck.Controls[0] is not AccountCard;
-        int HeightFor(int columns) => empty ? 84 : (deck.Controls.Count + columns - 1) / columns * 148 - 15;
-        int columns = contentWidth >= 515 ? 2 : 1;
+        int itemHeight = savedOnly ? 73 : 133, gap = savedOnly ? 8 : 15;
+        int HeightFor(int columns) => empty ? 115 : (deck.Controls.Count + columns - 1) / columns * (itemHeight + gap) - gap;
+        int ColumnCount() => !savedOnly && contentWidth >= 515 ? 2 : 1;
+        int columns = ColumnCount();
         bool overflow = HeightFor(columns) > cards.LogicalHeight();
         if (overflow) contentWidth -= SystemInformation.VerticalScrollBarWidth * 96 / DeviceDpi + 5;
-        columns = contentWidth >= 515 ? 2 : 1;
+        columns = ColumnCount();
         int height = HeightFor(columns);
         int width = (contentWidth - (columns - 1) * 14) / columns;
         scroll.Visible = overflow;
@@ -148,7 +158,7 @@ internal sealed class SwitcherForm : Form
         scroll.Value = overflow ? Math.Min(scroll.Value, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1)) : 0;
         deck.SetBounds(0, -scroll.Value, cards.U(contentWidth), Math.Max(cards.Height, cards.U(height)));
         for (int i = 0; i < deck.Controls.Count; i++)
-            deck.Controls[i].Bounds = empty ? cards.R(0, 0, contentWidth, 84) : cards.R(i % columns * (width + 14), i / columns * 148, width, 133);
+            deck.Controls[i].Bounds = empty ? cards.R(0, 0, contentWidth, 115) : cards.R(i % columns * (width + 14), i / columns * (itemHeight + gap), width, itemHeight);
     }
     private void ScrollCards(object? sender, MouseEventArgs e)
     {
@@ -170,7 +180,7 @@ internal sealed class SwitcherForm : Form
         {
             while (deck.Controls.Count > 0) deck.Controls[0].Dispose();
             title.Text = savedOnly ? "已记录账号" : "账号库";
-            subtitle.Text = savedOnly ? "从保存的登录会话切回账号。" : "管理本机 Pen 的登录账号与配置。";
+            subtitle.Text = savedOnly ? "选择已保存的登录会话，快速切回之前的账号。" : "记录当前登录，或选择一个配置打开 Pen。";
             UpdateNavigation();
             if (state == null) return;
             current.Text = state.Pending != null ? "等待恢复" : state.Slots.First(s => s.Id == state.Active).Name;
@@ -183,12 +193,12 @@ internal sealed class SwitcherForm : Form
             {
                 bool active = slot.Id == state.Active;
                 var card = new AccountCard(slot, active, slot.Id == state.Previous,
-                    async () => { if (active) { try { launch(); } catch (Exception e) { ShowFailure(e); } } else await SwitchSelected(slot.Id); }, () => EditName(slot));
+                    async () => { if (active) { try { launch(); } catch (Exception e) { ShowFailure(e); } } else await SwitchSelected(slot.Id); }, () => EditName(slot), savedOnly);
                 card.MouseWheel += ScrollCards;
                 foreach (Control action in card.Controls) action.Enter += (_,_) => RevealCard(card);
                 deck.Controls.Add(card);
             }
-            if (found.Count == 0) deck.Controls.Add(new Label { Text = query.Length > 0 ? "没有匹配的账号，试试其他名称或邮箱。" : "在 Pen 中登录后，点击右上角的「记录当前账号」。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Look.Muted, Font = Font });
+            if (found.Count == 0) deck.Controls.Add(new EmptyAccounts(query.Length > 0));
             PositionCards();
         }
         finally { Appearance.Apply(deck); deck.ResumeLayout(); }
@@ -210,7 +220,7 @@ internal sealed class SwitcherForm : Form
     private void ShowFailure(Exception e) { feedback.ForeColor = Appearance.Ink(Color.Firebrick); feedback.Text = e.Message; }
     private void Record()
     {
-        try { store.RecordCurrent(); search.Clear(); savedOnly = true; Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = "已保存当前账号的登录会话。"; }
+        try { store.RecordCurrent(); search.Clear(); Navigate(View.Saved); Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = "已保存当前账号的登录会话。"; }
         catch (Exception e) { ShowFailure(e); }
     }
     private void EditName(Slot? slot)
@@ -246,7 +256,7 @@ internal sealed class SwitcherForm : Form
         }
         dialog.Shown += (_, _) => Appearance.Apply(dialog);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        try { store.NameSlot(box.Text, slot?.Id); if (slot == null) { savedOnly = false; search.Clear(); } Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = slot == null ? "配置已创建。点击卡片上的「切换账号」进入 Pen。" : "名称已保存。"; }
+        try { store.NameSlot(box.Text, slot?.Id); if (slot == null) { Navigate(View.Accounts); search.Clear(); } Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = slot == null ? "配置已创建。点击卡片上的「切换账号」进入 Pen。" : "名称已保存。"; }
         catch (Exception e) { ShowFailure(e); }
     }
     private async Task SwitchSelected(Guid? target, bool recover = false)

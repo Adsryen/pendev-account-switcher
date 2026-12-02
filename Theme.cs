@@ -5,7 +5,7 @@ namespace PenAccounts;
 internal static class Look
 {
     internal static readonly Color Ink = Color.FromArgb(34, 30, 44), Muted = Color.FromArgb(96, 92, 108),
-        Canvas = Color.FromArgb(248, 247, 251), Edge = Color.FromArgb(222, 219, 230),
+        Code = Color.FromArgb(244, 242, 249), Canvas = Color.FromArgb(248, 247, 251), Edge = Color.FromArgb(222, 219, 230),
         Purple = Color.FromArgb(100, 72, 184), Deep = Color.FromArgb(38, 34, 51),
         Lilac = Color.FromArgb(239, 234, 251), Green = Color.FromArgb(24, 113, 85);
     internal static Font Font(float size, bool bold = false) => new("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular);
@@ -39,9 +39,16 @@ internal static class Look
         void Line(int x, int y, int xx, int yy) => g.DrawLine(p, x, y, xx, yy);
         switch (key)
         {
-            case "grid": foreach (int x in new[] { 3, 14 }) foreach (int y in new[] { 3, 14 }) { using var a = Round(new(x, y, 7, 7), 1.4f); g.DrawPath(p, a); } break;
+            case "users": g.DrawEllipse(p, 5, 3, 8, 8); g.DrawArc(p, 2, 13, 14, 13, 180, 180); g.DrawArc(p, 13, 4, 6, 6, 270, 180); g.DrawArc(p, 12, 13, 10, 11, 270, 90); break;
+            case "archive": g.DrawRectangle(p, 3, 4, 18, 5); Line(5, 10, 5, 20); Line(5, 20, 19, 20); Line(19, 20, 19, 10); Line(10, 12, 14, 12); break;
+            case "plug": Line(8, 3, 8, 8); Line(16, 3, 16, 8); Line(5, 8, 19, 8); Line(6, 8, 6, 11); Line(18, 8, 18, 11); g.DrawArc(p, 6, 5, 12, 12, 0, 180); Line(12, 17, 12, 21); break;
+            case "sliders": Line(3, 7, 6, 7); g.DrawEllipse(p, 6, 4, 6, 6); Line(12, 7, 21, 7); Line(3, 17, 12, 17); g.DrawEllipse(p, 12, 14, 6, 6); Line(18, 17, 21, 17); break;
+            case "appearance": g.DrawEllipse(p, 3, 3, 18, 18); using (var ink = new SolidBrush(Appearance.Ink(color))) g.FillPie(ink, 3, 3, 18, 18, -90, 180); break;
+            case "terminal": g.DrawRectangle(p, 2, 4, 20, 16); Line(6, 8, 10, 12); Line(10, 12, 6, 16); Line(13, 16, 17, 16); break;
+            case "copy": g.DrawRectangle(p, 8, 8, 12, 13); Line(4, 16, 4, 3); Line(4, 3, 15, 3); break;
+            case "download": Line(12, 3, 12, 15); Line(7, 10, 12, 15); Line(12, 15, 17, 10); Line(4, 16, 4, 20); Line(4, 20, 20, 20); Line(20, 20, 20, 16); break;
+            case "refresh": g.DrawArc(p, 4, 4, 16, 16, 5, 304); Line(19, 3, 19, 9); Line(19, 9, 13, 9); break;
             case "history": g.DrawArc(p, 4, 4, 16, 16, 212, 300); Line(3, 4, 3, 10); Line(3, 10, 9, 10); Line(12, 7, 12, 12); Line(12, 12, 16, 14); break;
-            case "config": Line(8, 7, 3, 12); Line(3, 12, 8, 17); Line(16, 7, 21, 12); Line(21, 12, 16, 17); Line(14, 4, 10, 20); break;
             case "search": g.DrawEllipse(p, 3, 3, 13, 13); Line(15, 15, 21, 21); break;
             case "save": g.DrawPolygon(p, new Point[] { new(6, 3), new(18, 3), new(18, 21), new(12, 17), new(6, 21) }); break;
             case "plus": Line(12, 5, 12, 19); Line(5, 12, 19, 12); break;
@@ -62,6 +69,7 @@ internal sealed class ActionButton : Button
     internal Color Fill { get; set; } = Color.White;
     internal Color Ink { get; set; } = Look.Ink;
     internal Color? Stroke { get; set; } = Look.Edge;
+    internal bool SelectedTab { get; set; }
     internal bool AlignLeft { get; set; }
     private bool over;
     internal ActionButton(string text, string glyph = "")
@@ -77,13 +85,15 @@ internal sealed class ActionButton : Button
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent?.BackColor ?? Look.Canvas);
         var r = ClientRectangle; r.Inflate(-1, -1);
-        var fill = Enabled && over ? ControlPaint.Dark(Fill, .055f) : Fill;
+        var normal = Appearance.Fill(Fill);
+        var fill = Enabled && over ? (Appearance.Dark || AlignLeft ? ControlPaint.Light(normal, .12f) : ControlPaint.Dark(normal, .055f)) : normal;
         var ink = Enabled ? Ink : Color.FromArgb(142, 138, 153);
         Look.Surface(g, r, this.U(8), fill, Stroke);
-        int icon = glyph.Length == 0 ? 0 : this.U(16), gap = icon > 0 && Text.Length > 0 ? this.U(7) : 0;
+        if (SelectedTab) Look.Surface(g, this.R(2, (this.LogicalHeight() - 17) / 2, 3, 17), this.U(2), Color.FromArgb(191, 167, 255));
+        int icon = glyph.Length == 0 ? 0 : this.U(AlignLeft ? 19 : 16), gap = icon > 0 && Text.Length > 0 ? this.U(7) : 0;
         int tw = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         int left = AlignLeft ? this.U(13) : Math.Max(this.U(3), (Width - icon - gap - tw) / 2);
-        if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), ink);
+        if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), SelectedTab ? Color.FromArgb(215, 197, 255) : ink);
         Look.Text(g, Text, Font, ink, new(left + icon + gap, 0, Math.Max(1, Width - left - icon - gap - this.U(3)), Height));
         if (Focused && ShowFocusCues) { var f = r; f.Inflate(-this.U(3), -this.U(3)); ControlPaint.DrawFocusRectangle(g, f, ink, fill); }
     }
@@ -102,14 +112,14 @@ internal class RoundedPanel : Panel
 internal sealed class AccountCard : RoundedPanel
 {
     internal Slot Account { get; }
-    private readonly bool active, previous;
+    private readonly bool active, previous, compact;
     internal ActionButton Primary { get; }
     private readonly ActionButton more;
     private static readonly Color[] Colors = [Color.FromArgb(102, 75, 174), Color.FromArgb(34, 113, 135), Color.FromArgb(146, 86, 61), Color.FromArgb(60, 111, 83)];
     private readonly Font nameFont = Look.Font(11, true), subFont = Look.Font(8.6f), badgeFont = Look.Font(8, true);
-    internal AccountCard(Slot slot, bool active, bool previous, Action primary, Action rename)
+    internal AccountCard(Slot slot, bool active, bool previous, Action primary, Action rename, bool compact = false)
     {
-        this.active = active; this.previous = previous; Account = slot; AccessibleName = slot.Name; BackColor = Color.White;
+        this.compact = compact; this.active = active; this.previous = previous; Account = slot; AccessibleName = slot.Name; BackColor = Color.White;
         Primary = new ActionButton(active ? "打开 Pen" : "切换账号", active ? "open" : "swap") { Fill = active ? Look.Lilac : Color.White, Ink = Look.Purple, Stroke = active ? null : Look.Edge, AccessibleName = (active ? "打开 Pen" : "切换至 " + slot.Name) };
         more = new ActionButton("", "more") { AccessibleName = "编辑账号 " + slot.Name, Stroke = null };
         Primary.Click += (_, _) => primary(); more.Click += (_, _) => rename(); Controls.AddRange([Primary, more]);
@@ -117,7 +127,9 @@ internal sealed class AccountCard : RoundedPanel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e); if (Primary == null || more == null) return;
-        int w = this.LogicalWidth(); Primary.Bounds = this.R(w - 111, 88, 95, 31); more.Bounds = this.R(w - 42, 13, 29, 28);
+        int w = this.LogicalWidth();
+        Primary.Bounds = compact ? this.R(w - 144, 21, 95, 31) : this.R(w - 111, 88, 95, 31);
+        more.Bounds = this.R(w - 42, compact ? 22 : 13, 29, 28);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -131,12 +143,36 @@ internal sealed class AccountCard : RoundedPanel
         Look.Text(g, initial, nameFont, hue, this.R(17, 17, 34, 34), true);
         string caption = Account.Email ?? "尚未记录登录";
         string name = Account.Name.Equals(Account.Email, StringComparison.OrdinalIgnoreCase) ? Account.Name.Split('@')[0] : Account.Name;
-        Look.Text(g, name, nameFont, Look.Ink, this.R(60, 13, w - 105, 25));
-        Look.Text(g, caption, subFont, Look.Muted, this.R(60, 38, w - 80, 18));
-        using var edge = new Pen(Appearance.Fill(Color.FromArgb(239, 237, 244))); g.DrawLine(edge, this.U(17), this.U(76), Width - this.U(17), this.U(76));
+        Look.Text(g, name, nameFont, Look.Ink, this.R(60, 13, compact ? w - 290 : w - 105, 25));
+        Look.Text(g, caption, subFont, Look.Muted, this.R(60, 38, compact ? w - 290 : w - 80, 18));
+        if (!compact) {
+            using var edge = new Pen(Appearance.Fill(Color.FromArgb(239, 237, 244)));
+            g.DrawLine(edge, this.U(17), this.U(76), Width - this.U(17), this.U(76));
+        }
         var tone = active ? Look.Green : (previous ? Look.Purple : Look.Muted); int width = active || previous ? 62 : 73;
-        Look.Surface(g, this.R(17, 94, width, 21), this.U(10), active ? Color.FromArgb(229, 245, 237) : (previous ? Look.Lilac : Look.Canvas));
-        Look.Text(g, active ? "使用中" : previous ? "上一个" : Account.Snapshot.HasValue ? "已记录" : "本地配置", badgeFont, tone, this.R(17, 94, width, 21), true);
+        var badge = compact ? this.R(w - 224, 26, width, 21) : this.R(17, 94, width, 21);
+        Look.Surface(g, badge, this.U(10), active ? Color.FromArgb(229, 245, 237) : (previous ? Look.Lilac : Look.Canvas));
+        Look.Text(g, active ? "使用中" : previous ? "上一个" : Account.Snapshot.HasValue ? "已记录" : "本地配置", badgeFont, tone, badge, true);
     }
     protected override void Dispose(bool disposing) { if (disposing) { nameFont.Dispose(); subFont.Dispose(); badgeFont.Dispose(); } base.Dispose(disposing); }
+}
+
+internal sealed class EmptyAccounts : RoundedPanel
+{
+    private readonly bool searching;
+    internal EmptyAccounts(bool searching)
+    {
+        this.searching = searching;
+        AccessibleName = searching ? "没有匹配的账号" : "还没有已记录的账号";
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Appearance.Fill(Look.Canvas));
+        Look.Surface(g, new Rectangle(1, 1, Width - 3, Height - 3), this.U(12), Color.White, Look.Edge);
+        int w = this.LogicalWidth();
+        Look.Surface(g, this.R(w / 2 - 16, 12, 32, 32), this.U(9), Look.Lilac);
+        Look.Glyph(g, searching ? "search" : "archive", this.R(w / 2 - 9, 19, 18, 18), Look.Purple);
+        Look.Text(g, AccessibleName!, Font, Look.Ink, this.R(10, 49, w - 20, 24), true);
+        Look.Text(g, searching ? "换个名称或邮箱再试试。" : "在 Pen 中登录后，点击「记录当前账号」。", Font, Look.Muted, this.R(10, 75, w - 20, 22), true);
+    }
 }
