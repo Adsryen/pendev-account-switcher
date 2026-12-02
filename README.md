@@ -12,7 +12,7 @@
 
 侧栏「自动注册」页面支持兼容 [cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email) 的 Temp 临时邮箱服务。填写部署地址后检测域名，可选填管理员密钥 `x-admin-auth` 与私有站点密码 `x-custom-auth`。程序优先使用 `/admin/new_address` 创建邮箱，并兼容 `/api/new_address`、`/api/parsed_mails`、`/api/mails`。密钥和站点密码保存在 `%LOCALAPPDATA%\PenAccountSwitcher\registration.json`，由 Windows DPAPI 按当前用户加密。
 
-点击「开始注册」会创建一个临时邮箱，申请 pen.dev 设备登录码，并打开带独立临时用户目录的本机 Chrome。程序自动填写邮箱、轮询并提交六位验证码；新账号会继续填写显示名称、生成符合规则的强密码并完成资料创建。Chrome 窗口保持可见，可随时接管页面。设备登录完成后，程序会将会话和登录密码加入账号库；Pen 已关闭时会同时写入 `%USERPROFILE%\.pencil\session-desktop.json`，Pen 正在运行时会保留当前会话并将新账号保存为待切换记录。每次只运行一个注册流程，点击「取消」会停止邮箱轮询和本次 Chrome 自动化。
+点击「开始注册」会创建一个临时邮箱，申请 pen.dev 设备登录码，并打开带独立临时用户目录的本机 Chrome。程序自动填写邮箱，只读取本次请求后的最新六位验证码；页面提示验证码失效时会自动重新获取并等待下一封邮件，最多尝试三次。新账号会继续填写显示名称、生成符合规则的强密码并完成资料创建。Chrome 窗口保持可见，可随时接管页面。设备登录完成后，程序会将会话和登录密码加入账号库；Pen 已关闭时会同时写入 `%USERPROFILE%\.pencil\session-desktop.json`，Pen 正在运行时会保留当前会话并将新账号保存为待切换记录。每次只运行一个注册流程，点击「取消」会停止邮箱轮询和本次 Chrome 自动化。
 
 ## 开发者密钥和远程 MCP
 

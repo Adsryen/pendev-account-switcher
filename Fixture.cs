@@ -317,7 +317,7 @@ internal static class Fixture
                 if (path == "/admin/new_address") return Json(request.Headers.Contains("x-admin-auth") ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
                     "{\"data\":{\"address\":\"pen123@mail.example.invalid\",\"jwt\":\"fixture-mail-jwt\"}}");
                 if (path == "/api/parsed_mails") return Json(request.Headers.Authorization?.Scheme == "Bearer" ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
-                    "{\"data\":{\"results\":[{\"id\":\"1\",\"subject\":\"pen.dev verification code 482731\",\"from\":\"login@pen.dev\",\"text\":\"Your verification code is 482731\"}]}}");
+                    "{\"data\":{\"results\":[{\"id\":\"1\",\"created_at\":\"2026-12-02T01:00:00Z\",\"subject\":\"pen.dev verification code 482731\",\"from\":\"login@pen.dev\",\"text\":\"Your verification code is 482731\"},{\"id\":\"2\",\"created_at\":\"2026-12-02T01:01:00Z\",\"subject\":\"pen.dev verification code 593842\",\"from\":\"login@pen.dev\",\"text\":\"Your verification code is 593842\"}]}}");
                 return Json(HttpStatusCode.NotFound, "{}");
             });
             using (var mailHttp = new HttpClient(mailHandler))
@@ -326,8 +326,10 @@ internal static class Fixture
                 var domains = mailClient.LoadDomainsAsync(CancellationToken.None).GetAwaiter().GetResult();
                 var mailbox = mailClient.CreateMailboxAsync(domains[0], CancellationToken.None).GetAwaiter().GetResult();
                 var messages = mailClient.GetMessagesAsync(mailbox, CancellationToken.None).GetAwaiter().GetResult();
+                var ignored = new HashSet<string>(StringComparer.Ordinal) { TempMailClient.MessageKey(messages.Single(message => message.Id == "1")) };
+                string newestCode = mailClient.WaitForCodeAsync(mailbox, TimeSpan.FromSeconds(1), null, CancellationToken.None, ignored).GetAwaiter().GetResult();
                 Check(domains.SequenceEqual(new[] { "mail.example.invalid", "second.example.invalid" }) && mailbox.Address == "pen123@mail.example.invalid" &&
-                    TempMailClient.ExtractVerificationCode(messages.Single().Content) == "482731", "temp mail flow");
+                    messages.Count == 2 && newestCode == "593842" && ignored.Contains("id:2"), "temp mail flow");
             }
             Check(TempMailHttp.IsTlsFailure(new HttpRequestException(HttpRequestError.SecureConnectionError, "tls", null, null)) &&
                 !TempMailHttp.IsTlsFailure(new HttpRequestException(HttpRequestError.ConnectionError, "connect", null, null)), "temp mail TLS fallback classification");
@@ -360,6 +362,7 @@ internal static class Fixture
                 ChromeCdpClient.DeviceAuthorizationScript(true).Contains("target.click()") &&
                 ChromeCdpClient.DeviceAuthorizationScript(true).Contains("/login/device") &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
+                ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("new-password") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
             var generatedPassword = RegistrationPage.GeneratePassword();

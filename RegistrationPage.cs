@@ -133,15 +133,28 @@ internal sealed class RegistrationPage : WorkspacePage
             chrome = new ChromeCdpClient();
             await chrome.StartAsync(device.VerificationUri, cancellation.Token);
             await chrome.WaitForEmailAsync(cancellation.Token);
+            var knownMessages = (await mail.GetMessagesAsync(mailbox, cancellation.Token))
+                .Select(TempMailClient.MessageKey).ToHashSet(StringComparer.Ordinal);
             await chrome.SubmitEmailAsync(mailbox.Address, cancellation.Token);
             SetStage("正在确认验证码页面");
             await chrome.WaitForCodeAsync(cancellation.Token);
-            SetStage("等待临时邮箱验证码");
-            var code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), SetStage, cancellation.Token);
-            AppendLog("已收到验证码，正在填写 Chrome 页面。");
-            await chrome.SubmitCodeAsync(code, cancellation.Token);
-            SetStage("正在确认账号状态");
-            bool needsProfile = await chrome.WaitForProfileAsync(cancellation.Token);
+            VerificationCodeResult codeResult = VerificationCodeResult.Expired;
+            for (int attempt = 1; attempt <= 3 && codeResult == VerificationCodeResult.Expired; attempt++)
+            {
+                SetStage(attempt == 1 ? "等待临时邮箱验证码" : $"等待第 {attempt} 个新验证码");
+                var code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), SetStage, cancellation.Token, knownMessages);
+                AppendLog($"已收到第 {attempt} 个验证码，正在填写 Chrome 页面。");
+                await chrome.SubmitCodeAsync(code, cancellation.Token);
+                SetStage("正在确认验证码结果");
+                codeResult = await chrome.WaitForCodeResultAsync(cancellation.Token);
+                if (codeResult == VerificationCodeResult.Expired && attempt < 3)
+                {
+                    SetStage("验证码已失效，正在请求新的验证码");
+                    await chrome.RequestNewCodeAsync(cancellation.Token);
+                }
+            }
+            if (codeResult == VerificationCodeResult.Expired) throw new InvalidOperationException("连续三次验证码均已失效，请重新开始注册。");
+            bool needsProfile = codeResult == VerificationCodeResult.ProfileRequired;
             if (needsProfile)
             {
                 SetStage("正在填写姓名并设置账号密码");

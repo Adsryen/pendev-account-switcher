@@ -5,6 +5,8 @@ using System.Text.Json;
 
 namespace PenAccounts;
 
+internal enum VerificationCodeResult { Accepted, ProfileRequired, Expired }
+
 internal sealed class ChromeCdpClient : IAsyncDisposable
 {
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -81,23 +83,36 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     internal async Task SubmitCodeAsync(string code, CancellationToken cancellationToken) =>
         await EvaluateAsync(CodeScript(code), cancellationToken);
 
-    internal async Task<bool> WaitForProfileAsync(CancellationToken cancellationToken)
+    internal async Task<VerificationCodeResult> WaitForCodeResultAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset? codeGone = null;
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(35);
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"]')", cancellationToken)) return true;
+            if (await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"]')", cancellationToken))
+                return VerificationCodeResult.ProfileRequired;
+            if (await EvaluateBooleanAsync(CodeRejectedScript(), cancellationToken)) return VerificationCodeResult.Expired;
             bool codeVisible = await EvaluateBooleanAsync(CodeSelector, cancellationToken);
             if (!codeVisible)
             {
                 codeGone ??= DateTimeOffset.UtcNow;
-                if (DateTimeOffset.UtcNow - codeGone > TimeSpan.FromSeconds(12)) return false;
+                if (DateTimeOffset.UtcNow - codeGone > TimeSpan.FromSeconds(12)) return VerificationCodeResult.Accepted;
             }
             else codeGone = null;
             await Task.Delay(300, cancellationToken);
         }
         throw new TimeoutException("验证码提交后页面没有继续。" + await PageStatusAsync(cancellationToken));
+    }
+
+    internal async Task RequestNewCodeAsync(CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(45);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await EvaluateBooleanAsync(ResendCodeScript(), cancellationToken)) return;
+            await Task.Delay(500, cancellationToken);
+        }
+        throw new TimeoutException("验证码已失效，Chrome 页面没有提供可用的重新获取按钮。" + await PageStatusAsync(cancellationToken));
     }
 
     internal async Task SubmitProfileAsync(string displayName, string password, CancellationToken cancellationToken)
@@ -178,6 +193,15 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
             InputSetter("document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"], input[inputmode=\"numeric\"]')", code) +
             "await new Promise(resolve=>setTimeout(resolve,120)); input.closest('form')?.requestSubmit(); return true; })()";
     }
+
+    internal static string CodeRejectedScript() =>
+        "(()=>{const input=" + CodeSelector + ";if(!input)return false;const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
+        "return /(invalid|expired|incorrect).{0,20}code|code.{0,20}(invalid|expired|incorrect)|验证码.{0,12}(无效|失效|过期|错误)|无效或已过期/i.test(text);})()";
+
+    internal static string ResendCodeScript() =>
+        "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled;const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
+        "const target=controls.find(x=>/(重新获取|重新发送|再次发送|获取新验证码|resend|send again|get new code)/i.test((x.innerText||x.textContent||'').trim()));" +
+        "if(!target)return false;target.click();return true;})()";
 
     internal static string ProfileScript(string displayName, string password) =>
         "(async() => { const inputs=[...document.querySelectorAll('input')].filter(x=>x.offsetParent!==null&&!x.disabled);" +

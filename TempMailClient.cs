@@ -2,13 +2,14 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace PenAccounts;
 
 internal sealed record TempMailbox(string Address, string Token);
-internal sealed record TempMailMessage(string Id, string Subject, string Sender, string Content);
+internal sealed record TempMailMessage(string Id, string Subject, string Sender, string Content, DateTimeOffset? ReceivedAt = null);
 
 internal static class TempMailHttp
 {
@@ -142,27 +143,44 @@ internal sealed class TempMailClient
         return Array.Empty<TempMailMessage>();
     }
 
-    internal async Task<string> WaitForCodeAsync(TempMailbox mailbox, TimeSpan timeout, Action<string>? progress, CancellationToken cancellationToken)
+    internal async Task<string> WaitForCodeAsync(TempMailbox mailbox, TimeSpan timeout, Action<string>? progress,
+        CancellationToken cancellationToken, ISet<string>? ignoredMessages = null)
     {
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
-            foreach (var message in await GetMessagesAsync(mailbox, cancellationToken))
+            var messages = await GetMessagesAsync(mailbox, cancellationToken);
+            foreach (var message in messages.Select((value, index) => (value, index))
+                .OrderByDescending(item => item.value.ReceivedAt ?? DateTimeOffset.MinValue)
+                .ThenBy(item => item.index).Select(item => item.value))
             {
+                string messageKey = MessageKey(message);
+                if (ignoredMessages?.Contains(messageKey) == true) continue;
                 string haystack = message.Subject + "\n" + message.Sender + "\n" + message.Content;
                 string? code = ExtractVerificationCode(haystack);
                 if (code != null && (haystack.Contains("pen.dev", StringComparison.OrdinalIgnoreCase) ||
                     haystack.Contains("pencil", StringComparison.OrdinalIgnoreCase) ||
                     haystack.Contains("verification", StringComparison.OrdinalIgnoreCase) ||
-                    haystack.Contains("验证码", StringComparison.OrdinalIgnoreCase))) return code;
+                    haystack.Contains("验证码", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ignoredMessages?.Add(messageKey);
+                    return code;
+                }
             }
-            progress?.Invoke("邮箱中还没有验证码，继续等待…");
+            progress?.Invoke("等待本次请求的新验证码邮件…");
             await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
         }
         throw new TimeoutException("等待邮箱验证码超时。");
     }
 
     internal static string? ExtractVerificationCode(string text) => CodePattern.Match(text) is { Success: true } match ? match.Value : null;
+
+    internal static string MessageKey(TempMailMessage message)
+    {
+        if (!string.IsNullOrWhiteSpace(message.Id)) return "id:" + message.Id.Trim();
+        byte[] content = Encoding.UTF8.GetBytes(message.Subject + "\n" + message.Sender + "\n" + message.Content);
+        return "sha256:" + Convert.ToHexString(SHA256.HashData(content));
+    }
 
     internal static IReadOnlyList<string> ParseDomains(string json)
     {
@@ -220,7 +238,8 @@ internal sealed class TempMailClient
         string sender = FirstString(item, "from", "from_address", "sender") ?? "";
         string content = string.Join("\n", new[] { "text", "html", "raw", "content", "message", "html_content" }
             .Select(key => FirstString(item, key)).Where(value => !string.IsNullOrWhiteSpace(value)));
-        return new(id, subject, sender, content);
+        DateTimeOffset? receivedAt = FirstDate(item, "createdAt", "created_at", "receivedAt", "received_at", "date", "timestamp");
+        return new(id, subject, sender, content, receivedAt);
     }
 
     private HttpRequestMessage Create(HttpMethod method, string path, object? payload, bool admin, string? bearer = null)
@@ -239,6 +258,21 @@ internal sealed class TempMailClient
         if (value.ValueKind != JsonValueKind.Object) return null;
         foreach (var key in keys)
             if (value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString())) return item.GetString();
+        return null;
+    }
+    private static DateTimeOffset? FirstDate(JsonElement value, params string[] keys)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        foreach (var key in keys)
+        {
+            if (!value.TryGetProperty(key, out var item)) continue;
+            if (item.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(item.GetString(), out var parsed)) return parsed;
+            if (item.ValueKind == JsonValueKind.Number && item.TryGetInt64(out long epoch))
+            {
+                try { return epoch > 10_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(epoch) : DateTimeOffset.FromUnixTimeSeconds(epoch); }
+                catch (ArgumentOutOfRangeException) { }
+            }
+        }
         return null;
     }
     private static void AddDomains(IEnumerable<string?> values, List<string> found)
