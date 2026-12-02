@@ -1,0 +1,191 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace PenAccounts;
+
+internal sealed record TempMailbox(string Address, string Token);
+internal sealed record TempMailMessage(string Id, string Subject, string Sender, string Content);
+
+internal sealed class TempMailClient
+{
+    private static readonly Regex CodePattern = new(@"(?<!\d)\d{6}(?!\d)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private readonly HttpClient http;
+    private readonly RegistrationConfig config;
+
+    internal TempMailClient(HttpClient http, RegistrationConfig config)
+    {
+        this.http = http;
+        this.config = RegistrationSettings.Normalize(config);
+    }
+
+    internal async Task<IReadOnlyList<string>> LoadDomainsAsync(CancellationToken cancellationToken)
+    {
+        foreach (var path in new[] { "/open_api/settings", "/api/settings" })
+        {
+            using var request = Create(HttpMethod.Get, path, null, false);
+            using var response = await http.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode) continue;
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var domains = ParseDomains(json);
+            if (domains.Count > 0) return domains;
+        }
+        return Array.Empty<string>();
+    }
+
+    internal async Task<TempMailbox> CreateMailboxAsync(string domain, CancellationToken cancellationToken)
+    {
+        domain = domain.Trim().TrimStart('@');
+        var payload = new { name = "pen" + Convert.ToHexString(RandomNumberGenerator.GetBytes(5)).ToLowerInvariant(), domain, enablePrefix = false };
+        if (!string.IsNullOrWhiteSpace(config.AdminKey))
+        {
+            using var admin = Create(HttpMethod.Post, "/admin/new_address", payload, true);
+            using var response = await http.SendAsync(admin, cancellationToken);
+            if (response.IsSuccessStatusCode) return ParseMailbox(await response.Content.ReadAsStringAsync(cancellationToken));
+        }
+        using var request = Create(HttpMethod.Post, "/api/new_address", payload, false);
+        using var fallback = await http.SendAsync(request, cancellationToken);
+        var body = await fallback.Content.ReadAsStringAsync(cancellationToken);
+        if (!fallback.IsSuccessStatusCode) throw new HttpRequestException($"临时邮箱创建失败（HTTP {(int)fallback.StatusCode}）。");
+        return ParseMailbox(body);
+    }
+
+    internal async Task<IReadOnlyList<TempMailMessage>> GetMessagesAsync(TempMailbox mailbox, CancellationToken cancellationToken)
+    {
+        foreach (var path in new[] { "/api/parsed_mails?limit=20&offset=0", "/api/mails?limit=20&offset=0" })
+        {
+            using var request = Create(HttpMethod.Get, path, null, false, mailbox.Token);
+            using var response = await http.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode) continue;
+            var messages = ParseMessages(await response.Content.ReadAsStringAsync(cancellationToken));
+            if (path.Contains("parsed_mails", StringComparison.Ordinal)) return messages;
+            var enriched = new List<TempMailMessage>(messages.Count);
+            foreach (var message in messages)
+            {
+                if (message.Content.Length == 0 && message.Id.Length > 0)
+                {
+                    using var detail = Create(HttpMethod.Get, "/api/mail/" + Uri.EscapeDataString(message.Id), null, false, mailbox.Token);
+                    using var detailResponse = await http.SendAsync(detail, cancellationToken);
+                    if (detailResponse.IsSuccessStatusCode)
+                    {
+                        var parsed = ParseMessages(await detailResponse.Content.ReadAsStringAsync(cancellationToken)).FirstOrDefault();
+                        if (parsed != null) { enriched.Add(parsed); continue; }
+                    }
+                }
+                enriched.Add(message);
+            }
+            return enriched;
+        }
+        return Array.Empty<TempMailMessage>();
+    }
+
+    internal async Task<string> WaitForCodeAsync(TempMailbox mailbox, TimeSpan timeout, Action<string>? progress, CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            foreach (var message in await GetMessagesAsync(mailbox, cancellationToken))
+            {
+                string haystack = message.Subject + "\n" + message.Sender + "\n" + message.Content;
+                string? code = ExtractVerificationCode(haystack);
+                if (code != null && (haystack.Contains("pen.dev", StringComparison.OrdinalIgnoreCase) ||
+                    haystack.Contains("pencil", StringComparison.OrdinalIgnoreCase) ||
+                    haystack.Contains("verification", StringComparison.OrdinalIgnoreCase) ||
+                    haystack.Contains("验证码", StringComparison.OrdinalIgnoreCase))) return code;
+            }
+            progress?.Invoke("邮箱中还没有验证码，继续等待…");
+            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+        }
+        throw new TimeoutException("等待邮箱验证码超时。");
+    }
+
+    internal static string? ExtractVerificationCode(string text) => CodePattern.Match(text) is { Success: true } match ? match.Value : null;
+
+    internal static IReadOnlyList<string> ParseDomains(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = Unwrap(doc.RootElement);
+        if (root.ValueKind != JsonValueKind.Object) return Array.Empty<string>();
+        var found = new List<string>();
+        foreach (var key in new[] { "defaultDomains", "default_domains", "domains", "randomSubdomainDomains", "random_subdomain_domains" })
+        {
+            if (!root.TryGetProperty(key, out var value)) continue;
+            if (value.ValueKind == JsonValueKind.String) AddDomains(value.GetString()!.Split(','), found);
+            else if (value.ValueKind == JsonValueKind.Array)
+                foreach (var item in value.EnumerateArray())
+                    AddDomains([item.ValueKind == JsonValueKind.String ? item.GetString() : FirstString(item, "domain", "name", "value")], found);
+        }
+        return found;
+    }
+
+    internal static TempMailbox ParseMailbox(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = Unwrap(doc.RootElement);
+        string? address = FirstString(root, "address", "email", "mail", "name");
+        string? token = FirstString(root, "jwt", "token", "credential", "address_jwt");
+        if (string.IsNullOrWhiteSpace(address) || !address.Contains('@') || string.IsNullOrWhiteSpace(token))
+            throw new InvalidDataException("临时邮箱接口没有返回完整的邮箱和访问令牌。");
+        return new(address.Trim(), token.Trim());
+    }
+
+    internal static IReadOnlyList<TempMailMessage> ParseMessages(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = Unwrap(doc.RootElement);
+        JsonElement list = root;
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var key in new[] { "results", "mails", "messages", "items" })
+                if (root.TryGetProperty(key, out var candidate) && candidate.ValueKind == JsonValueKind.Array) { list = candidate; break; }
+            if (list.ValueKind == JsonValueKind.Object) return [ParseMessage(list)];
+        }
+        if (list.ValueKind != JsonValueKind.Array) return Array.Empty<TempMailMessage>();
+        var messages = new List<TempMailMessage>();
+        foreach (var item in list.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            messages.Add(ParseMessage(item));
+        }
+        return messages;
+    }
+
+    private static TempMailMessage ParseMessage(JsonElement item)
+    {
+        string id = FirstString(item, "id", "mail_id", "message_id") ?? "";
+        string subject = FirstString(item, "subject") ?? "";
+        string sender = FirstString(item, "from", "from_address", "sender") ?? "";
+        string content = string.Join("\n", new[] { "text", "html", "raw", "content", "message", "html_content" }
+            .Select(key => FirstString(item, key)).Where(value => !string.IsNullOrWhiteSpace(value)));
+        return new(id, subject, sender, content);
+    }
+
+    private HttpRequestMessage Create(HttpMethod method, string path, object? payload, bool admin, string? bearer = null)
+    {
+        var request = new HttpRequestMessage(method, config.ApiBase + path);
+        if (payload != null) request.Content = JsonContent.Create(payload);
+        if (admin && config.AdminKey != null) request.Headers.TryAddWithoutValidation("x-admin-auth", config.AdminKey);
+        if (config.SitePassword != null) request.Headers.TryAddWithoutValidation("x-custom-auth", config.SitePassword);
+        if (bearer != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        return request;
+    }
+
+    private static JsonElement Unwrap(JsonElement root) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data) ? data : root;
+    private static string? FirstString(JsonElement value, params string[] keys)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        foreach (var key in keys)
+            if (value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString())) return item.GetString();
+        return null;
+    }
+    private static void AddDomains(IEnumerable<string?> values, List<string> found)
+    {
+        foreach (var value in values)
+        {
+            string domain = (value ?? "").Trim().TrimStart('@').Trim('.');
+            if (domain.Length > 0 && !found.Contains(domain, StringComparer.OrdinalIgnoreCase)) found.Add(domain);
+        }
+    }
+}

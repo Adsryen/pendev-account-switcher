@@ -42,6 +42,9 @@ internal static class Look
             case "users": g.DrawEllipse(p, 5, 3, 8, 8); g.DrawArc(p, 2, 13, 14, 13, 180, 180); g.DrawArc(p, 13, 4, 6, 6, 270, 180); g.DrawArc(p, 12, 13, 10, 11, 270, 90); break;
             case "archive": g.DrawRectangle(p, 3, 4, 18, 5); Line(5, 10, 5, 20); Line(5, 20, 19, 20); Line(19, 20, 19, 10); Line(10, 12, 14, 12); break;
             case "plug": Line(8, 3, 8, 8); Line(16, 3, 16, 8); Line(5, 8, 19, 8); Line(6, 8, 6, 11); Line(18, 8, 18, 11); g.DrawArc(p, 6, 5, 12, 12, 0, 180); Line(12, 17, 12, 21); break;
+            case "register": g.DrawRectangle(p, 3, 4, 18, 16); Line(3, 9, 21, 9); Line(8, 12, 8, 18); Line(5, 15, 11, 15); break;
+            case "mail": g.DrawRectangle(p, 3, 5, 18, 14); Line(3, 6, 12, 13); Line(21, 6, 12, 13); break;
+            case "close": Line(5, 5, 19, 19); Line(19, 5, 5, 19); break;
             case "sliders": Line(3, 7, 6, 7); g.DrawEllipse(p, 6, 4, 6, 6); Line(12, 7, 21, 7); Line(3, 17, 12, 17); g.DrawEllipse(p, 12, 14, 6, 6); Line(18, 17, 21, 17); break;
             case "appearance": g.DrawEllipse(p, 3, 3, 18, 18); using (var ink = new SolidBrush(Appearance.Ink(color))) g.FillPie(ink, 3, 3, 18, 18, -90, 180); break;
             case "terminal": g.DrawRectangle(p, 2, 4, 20, 16); Line(6, 8, 10, 12); Line(10, 12, 6, 16); Line(13, 16, 17, 16); break;

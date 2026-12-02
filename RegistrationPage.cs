@@ -1,0 +1,206 @@
+using System.Security.Cryptography;
+
+namespace PenAccounts;
+
+internal sealed class RegistrationPage : WorkspacePage
+{
+    private readonly ProfileStore store;
+    private readonly Func<bool> penRunning;
+    private readonly Action completed;
+    private readonly TextBox apiBase = Field("临时邮箱 API 地址"), adminKey = Field("管理员密钥（可留空）", true),
+        sitePassword = Field("站点密码（可留空）", true), currentEmail = Field("等待创建邮箱"),
+        displayName = Field("注册显示名称"), accountPassword = Field("注册账号密码", true), log = new() {
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Height = 116, Dock = DockStyle.Top,
+            BorderStyle = BorderStyle.None, BackColor = Look.Code, ForeColor = Look.Ink, Font = Look.Font(8.75f), AccessibleName = "注册日志" };
+    private readonly ComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 230, Font = Look.Font(9.25f), AccessibleName = "邮箱域名" };
+    private readonly Label mailHint = Caption("填写兼容 cloudflare_temp_email 的部署地址，密钥会由 Windows 当前用户加密保存。"),
+        stage = Caption("尚未开始", 10, true), result = Caption("完成后将会话和加密密码加入账号库；Pen 已关闭时会直接成为当前会话。"),
+        chromeHint = Caption("使用本机 Chrome 与独立临时配置。浏览器窗口保持可见，可随时接管页面。"),
+        emailLabel = Caption("当前邮箱", 8.5f, true);
+    private readonly ActionButton refresh = Action("检测域名", "refresh", 108), save = Action("保存配置", "save", 108),
+        start = Action("开始注册", "register", 116, true), cancel = Action("取消", "close", 86),
+        generatePassword = Action("重新生成", "refresh", 104), copyPassword = Action("复制密码", "copy", 104), showPassword = Action("显示", "appearance", 80);
+    private CancellationTokenSource? cancellation;
+    private ChromeCdpClient? chrome;
+    internal bool NeedsShutdown => cancellation != null;
+
+    internal RegistrationPage(ProfileStore store, Func<bool> penRunning, Action completed)
+        : base("自动注册", "使用可配置的临时邮箱和 Chrome，完成一次 pen.dev 设备登录并归档账号。")
+    {
+        this.store = store; this.penRunning = penRunning; this.completed = completed;
+        var mail = Section("临时邮箱", "mail", "Temp");
+        Append(mail, mailHint, 10);
+        Append(mail, Labeled("API 地址", apiBase), 8);
+        var secrets = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+        secrets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); secrets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var admin = Labeled("管理员密钥", adminKey); var site = Labeled("站点密码", sitePassword);
+        admin.Margin = new Padding(0, 0, 8, 0); site.Margin = Padding.Empty; secrets.Controls.Add(admin, 0, 0); secrets.Controls.Add(site, 1, 0);
+        Append(mail, secrets, 8);
+        Append(mail, Labeled("邮箱域名", domains), 8);
+        Append(mail, Row(refresh, save), 4);
+
+        var browser = Section("Chrome 注册", "register", "单次");
+        Append(browser, chromeHint, 8); Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, currentEmail, 8);
+        var account = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+        account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45)); account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        var namePanel = Labeled("显示名称", displayName); var passwordPanel = Labeled("账号密码", accountPassword);
+        namePanel.Margin = new Padding(0, 0, 8, 0); passwordPanel.Margin = Padding.Empty; account.Controls.Add(namePanel, 0, 0); account.Controls.Add(passwordPanel, 1, 0);
+        Append(browser, account, 6); Append(browser, Row(generatePassword, copyPassword, showPassword), 8);
+        Append(browser, stage, 8); cancel.Enabled = false; Append(browser, Row(start, cancel), 4);
+
+        var finish = Section("过程与完成", "check", "自动归档");
+        Append(finish, result, 8); Append(finish, log, 4);
+        refresh.Click += async (_, _) => await RefreshDomains();
+        save.Click += (_, _) => SaveSettings(true);
+        start.Click += async (_, _) => await Register();
+        cancel.Click += (_, _) => cancellation?.Cancel();
+        generatePassword.Click += (_, _) => accountPassword.Text = GeneratePassword();
+        copyPassword.Click += (_, _) => { Clipboard.SetText(accountPassword.Text); stage.Text = "账号密码已复制"; };
+        showPassword.Click += (_, _) => { accountPassword.UseSystemPasswordChar = !accountPassword.UseSystemPasswordChar; showPassword.Text = accountPassword.UseSystemPasswordChar ? "显示" : "隐藏"; };
+        accountPassword.MaxLength = 256;
+        displayName.Text = GenerateDisplayName(); accountPassword.Text = GeneratePassword();
+        LoadSettings(); FinishLayout();
+    }
+
+    internal async Task Shutdown()
+    {
+        cancellation?.Cancel();
+        if (chrome != null) { await chrome.DisposeAsync(); chrome = null; }
+    }
+
+    private void LoadSettings()
+    {
+        try
+        {
+            var config = RegistrationSettings.Load();
+            apiBase.Text = config.ApiBase; adminKey.Text = config.AdminKey ?? ""; sitePassword.Text = config.SitePassword ?? "";
+            if (config.Domain != null) domains.Text = config.Domain;
+        }
+        catch (Exception e) { AppendLog("配置读取失败：" + e.Message); }
+    }
+
+    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text);
+    private RegistrationConfig SaveSettings(bool showStatus)
+    {
+        var config = RegistrationSettings.Normalize(CurrentConfig());
+        RegistrationSettings.Save(config);
+        if (showStatus) { stage.Text = "临时邮箱配置已保存"; AppendLog("已保存临时邮箱 API、域名和加密凭据。"); }
+        return config;
+    }
+
+    private async Task RefreshDomains()
+    {
+        try
+        {
+            SetBusy(true, false); stage.Text = "正在检测临时邮箱域名…";
+            var config = RegistrationSettings.Normalize(CurrentConfig() with { Domain = null });
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            var found = await new TempMailClient(http, config).LoadDomainsAsync(CancellationToken.None);
+            domains.Items.Clear(); domains.Items.AddRange(found.Cast<object>().ToArray());
+            if (found.Count > 0 && string.IsNullOrWhiteSpace(domains.Text)) domains.SelectedIndex = 0;
+            stage.Text = found.Count > 0 ? $"检测到 {found.Count} 个可用域名" : "接口没有返回可用域名";
+            AppendLog(stage.Text);
+        }
+        catch (Exception e) { ShowError(e); }
+        finally { SetBusy(false, false); }
+    }
+
+    private async Task Register()
+    {
+        if (cancellation != null) return;
+        try
+        {
+            var config = SaveSettings(false);
+            if (string.IsNullOrWhiteSpace(config.Domain)) throw new ArgumentException("请选择或填写邮箱域名。");
+            if (displayName.Text.Trim().Length is < 1 or > 50) throw new ArgumentException("显示名称需要 1 至 50 个字符。");
+            if (accountPassword.Text.Length is < 8 or > 256 || !accountPassword.Text.Any(char.IsUpper) || !accountPassword.Text.Any(char.IsLower) || !accountPassword.Text.Any(char.IsDigit))
+                throw new ArgumentException("账号密码至少 8 个字符，并包含大写字母、小写字母和数字。");
+            cancellation = new CancellationTokenSource(); SetBusy(true, true); log.Clear(); currentEmail.Text = "正在创建…";
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+            var mail = new TempMailClient(http, config);
+            SetStage("正在创建临时邮箱");
+            var mailbox = await mail.CreateMailboxAsync(config.Domain, cancellation.Token);
+            currentEmail.Text = mailbox.Address; AppendLog("邮箱已创建：" + mailbox.Address);
+
+            var auth = new PenDeviceAuth(http);
+            SetStage("正在申请 Pen 设备登录码");
+            var device = await auth.StartAsync(cancellation.Token);
+            AppendLog("设备码已创建，正在打开 Chrome。");
+            chrome = new ChromeCdpClient();
+            await chrome.StartAsync(device.VerificationUri, cancellation.Token);
+            await chrome.WaitForEmailAsync(cancellation.Token);
+            await chrome.SubmitEmailAsync(mailbox.Address, cancellation.Token);
+            SetStage("正在确认验证码页面");
+            await chrome.WaitForCodeAsync(cancellation.Token);
+            SetStage("等待临时邮箱验证码");
+            var code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), SetStage, cancellation.Token);
+            AppendLog("已收到验证码，正在填写 Chrome 页面。");
+            await chrome.SubmitCodeAsync(code, cancellation.Token);
+            SetStage("正在确认账号状态");
+            bool needsProfile = await chrome.WaitForProfileAsync(cancellation.Token);
+            if (needsProfile)
+            {
+                SetStage("正在填写姓名并设置账号密码");
+                await chrome.SubmitProfileAsync(displayName.Text.Trim(), accountPassword.Text, cancellation.Token);
+                AppendLog("姓名和账号密码已提交。");
+            }
+            SetStage("等待 pen.dev 完成设备授权");
+            var session = await auth.PollTokenAsync(device, SetStage, cancellation.Token);
+            SetStage("正在保存 Pen 会话与账号记录");
+            bool keptCurrent = penRunning();
+            var slot = store.ImportSession(session.Email, session.SessionToken, needsProfile ? accountPassword.Text : null);
+            currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，可在“已记录账号”中快速切换。";
+            AppendLog(keptCurrent ? "注册完成，新账号已归档；当前运行中的 Pen 会话保持不变。" : "注册完成，会话已写入并归档。");
+            stage.Text = "注册完成"; completed();
+        }
+        catch (OperationCanceledException) { stage.Text = "已取消"; AppendLog("注册流程已取消。"); }
+        catch (Exception e) { ShowError(e); }
+        finally
+        {
+            if (chrome != null) { await chrome.DisposeAsync(); chrome = null; }
+            cancellation?.Dispose(); cancellation = null; SetBusy(false, true);
+        }
+    }
+
+    private void SetStage(string value) { if (InvokeRequired) BeginInvoke(() => SetStage(value)); else { stage.Text = value; AppendLog(value); } }
+    private void AppendLog(string value)
+    {
+        if (InvokeRequired) { BeginInvoke(() => AppendLog(value)); return; }
+        log.AppendText($"[{DateTime.Now:HH:mm:ss}] {value}{Environment.NewLine}");
+    }
+    private void ShowError(Exception e) { stage.Text = "操作失败"; AppendLog(e.Message); MessageBox.Show(this, e.Message, "自动注册", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    private void SetBusy(bool value, bool registration)
+    {
+        refresh.Enabled = !value; save.Enabled = !value; start.Enabled = !value; cancel.Enabled = value && registration;
+        apiBase.Enabled = !value; adminKey.Enabled = !value; sitePassword.Enabled = !value; domains.Enabled = !value;
+        displayName.Enabled = !value; accountPassword.Enabled = !value; generatePassword.Enabled = !value;
+        copyPassword.Enabled = accountPassword.TextLength > 0; showPassword.Enabled = accountPassword.TextLength > 0;
+    }
+
+    internal static string GeneratePassword()
+    {
+        const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ", lower = "abcdefghijkmnopqrstuvwxyz", digits = "23456789", all = upper + lower + digits;
+        Span<char> password = stackalloc char[18];
+        password[0] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
+        password[1] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
+        password[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
+        for (int i = 3; i < password.Length; i++) password[i] = all[RandomNumberGenerator.GetInt32(all.Length)];
+        for (int i = password.Length - 1; i > 0; i--)
+        {
+            int j = RandomNumberGenerator.GetInt32(i + 1);
+            (password[i], password[j]) = (password[j], password[i]);
+        }
+        return new string(password);
+    }
+
+    private static string GenerateDisplayName() => "Pen User " + Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
+
+    private static TextBox Field(string accessibleName, bool secret = false) => new() {
+        Dock = DockStyle.Top, Height = 31, BorderStyle = BorderStyle.FixedSingle, Font = Look.Font(9.25f),
+        AccessibleName = accessibleName, UseSystemPasswordChar = secret };
+    private static TableLayoutPanel Labeled(string label, Control field)
+    {
+        var panel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); Append(panel, Caption(label, 8.5f, true), 4); Append(panel, field, 0); return panel;
+    }
+}

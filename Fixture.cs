@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Net;
+using System.Text;
 
 namespace PenAccounts;
 
@@ -106,6 +108,18 @@ internal static class Fixture
                 }
                 Check(Descendants(settings).OfType<LinkLabel>().Count() == 3 && Descendants(settings).Any(c => c.Text == $"v{Updates.Current}"), "about project and version");
                 logs.Add("PASS inline settings, active tab, theme previews and narrow/wide layouts");
+                var registrationNav = components.OfType<ActionButton>().Single(x => x.Text == "自动注册");
+                registrationNav.PerformClick();
+                var registration = Descendants(form).OfType<RegistrationPage>().Single();
+                Check(registration.Visible && registrationNav.SelectedTab && form.OwnedForms.Length == 0, "inline registration page");
+                foreach (var size in new[] { form.MinimumSize, new Size(1120, 740) })
+                {
+                    form.Size = size; Application.DoEvents();
+                    Check(!registration.HorizontalScroll.Visible && registration.Right <= form.ClientSize.Width + 1, "registration width after resize");
+                }
+                Check(Descendants(registration).OfType<Button>().Any(b => b.Text == "开始注册") &&
+                    Descendants(registration).OfType<ComboBox>().Any(c => c.AccessibleName == "邮箱域名"), "registration controls");
+                logs.Add("PASS inline registration page, sidebar state and narrow/wide layouts");
                 components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
                 var deck = components.OfType<AccountCard>().ToList();
@@ -222,16 +236,26 @@ internal static class Fixture
             var keyOwner = keyStore.NameSlot("owner");
             const string sampleKey = "pencil_cli_example_only";
             keyStore.SetDeveloperKey(keyOwner.Id, sampleKey, "test organization");
+            keyStore.SetLoginPassword(keyOwner.Id, " FixturePass2468 ");
             var edited = keyStore.NameSlot("new alias", keyOwner.Id);
-            Check(edited.KeyLabel == "test organization" && ProfileStore.ReadDeveloperKey(edited) == sampleKey, "key after rename");
+            Check(edited.KeyLabel == "test organization" && ProfileStore.ReadDeveloperKey(edited) == sampleKey &&
+                ProfileStore.ReadLoginPassword(edited) == " FixturePass2468 ", "credentials after rename");
+            using (var credentials = new DeveloperKeyDialog(keyStore, edited))
+            {
+                var credentialControls = Descendants(credentials).ToList();
+                Check(credentialControls.OfType<Button>().Any(b => b.Text == "复制邮箱") &&
+                    credentialControls.OfType<Button>().Any(b => b.Text == "复制已存密码" && b.Enabled) &&
+                    credentialControls.OfType<Button>().Any(b => b.Text == "清除密码" && b.Enabled), "credential editor controls");
+            }
             Check(keyStore.Read().Slots.Single(s => s.Id == Guid.Empty).ProtectedKey == null, "cross-account key");
             var index = File.ReadAllText(Path.Combine(temp.FullName, "keys", ".pendev-account-switcher", "profiles.json"));
-            Check(!index.Contains(sampleKey), "plaintext key persisted");
+            Check(!index.Contains(sampleKey) && !index.Contains("FixturePass2468"), "plaintext credentials persisted");
             keyStore.SetDeveloperKey(keyOwner.Id, "pencil_cli_replaced", "updated");
             Check(ProfileStore.ReadDeveloperKey(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id)) == "pencil_cli_replaced", "key replacement");
             keyStore.SetDeveloperKey(keyOwner.Id, null, null);
-            Check(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id).ProtectedKey == null, "key removal");
-            logs.Add("PASS per-profile developer key import, DPAPI at rest, rename, replace and remove");
+            keyStore.SetLoginPassword(keyOwner.Id, null);
+            Check(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id) is { ProtectedKey: null, ProtectedPassword: null }, "credential removal");
+            logs.Add("PASS per-profile login password and developer key use DPAPI and survive rename, replace and remove");
             var themeFile = Path.Combine(temp.FullName, "appearance.json");
             Check(Appearance.ReadPreference(themeFile) == ThemeChoice.System, "default theme");
             foreach (var choice in Enum.GetValues<ThemeChoice>())
@@ -251,6 +275,71 @@ internal static class Fixture
             Check(McpPage.ClientEndpoint("https://pen.example.invalid:8443").AbsoluteUri == "https://pen.example.invalid:8443/mcp", "advertised endpoint");
             Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://0.0.0.0:17834/mcp"), "wildcard copied to client");
             logs.Add("PASS advertised endpoint accepts mapped authority and excludes wildcard URL");
+            var registrationFile = Path.Combine(temp.FullName, "registration.json");
+            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture");
+            RegistrationSettings.Save(registrationConfig, registrationFile);
+            var loadedRegistration = RegistrationSettings.Load(registrationFile);
+            Check(loadedRegistration.ApiBase == "https://mail.example.invalid" && loadedRegistration.Domain == "mail.example.invalid" &&
+                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture", "registration config round trip");
+            Check(!File.ReadAllText(registrationFile).Contains("admin-fixture") && !File.ReadAllText(registrationFile).Contains("site-fixture"), "registration secrets plaintext");
+            logs.Add("PASS registration settings normalization and DPAPI secret storage");
+
+            var mailHandler = new StubHandler(request =>
+            {
+                string path = request.RequestUri!.AbsolutePath;
+                if (path == "/open_api/settings") return Json(HttpStatusCode.OK, "{\"data\":{\"defaultDomains\":[\"mail.example.invalid\"],\"domains\":[{\"name\":\"second.example.invalid\"}]}}");
+                if (path == "/admin/new_address") return Json(request.Headers.Contains("x-admin-auth") ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
+                    "{\"data\":{\"address\":\"pen123@mail.example.invalid\",\"jwt\":\"fixture-mail-jwt\"}}");
+                if (path == "/api/parsed_mails") return Json(request.Headers.Authorization?.Scheme == "Bearer" ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
+                    "{\"data\":{\"results\":[{\"id\":\"1\",\"subject\":\"pen.dev verification code 482731\",\"from\":\"login@pen.dev\",\"text\":\"Your verification code is 482731\"}]}}");
+                return Json(HttpStatusCode.NotFound, "{}");
+            });
+            using (var mailHttp = new HttpClient(mailHandler))
+            {
+                var mailClient = new TempMailClient(mailHttp, loadedRegistration);
+                var domains = mailClient.LoadDomainsAsync(CancellationToken.None).GetAwaiter().GetResult();
+                var mailbox = mailClient.CreateMailboxAsync(domains[0], CancellationToken.None).GetAwaiter().GetResult();
+                var messages = mailClient.GetMessagesAsync(mailbox, CancellationToken.None).GetAwaiter().GetResult();
+                Check(domains.SequenceEqual(new[] { "mail.example.invalid", "second.example.invalid" }) && mailbox.Address == "pen123@mail.example.invalid" &&
+                    TempMailClient.ExtractVerificationCode(messages.Single().Content) == "482731", "temp mail flow");
+            }
+            logs.Add("PASS Temp mail domain discovery, admin mailbox creation, Bearer inbox and code extraction");
+
+            var authHandler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/device-code", StringComparison.Ordinal)
+                ? Json(HttpStatusCode.OK, "{\"deviceCode\":\"device-fixture\",\"userCode\":\"ABCD-EFGH\",\"verificationUriComplete\":\"/login/device?user_code=ABCD-EFGH\",\"expiresIn\":900,\"interval\":1}")
+                : Json(HttpStatusCode.OK, "{\"sessionToken\":\"fixture-session-token\",\"email\":\"registered@example.invalid\"}"));
+            using (var authHttp = new HttpClient(authHandler))
+            {
+                var auth = new PenDeviceAuth(authHttp, PenDeviceAuth.DefaultBase, "00000000000000000000000000000000");
+                var device = auth.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+                var session = auth.PollTokenAsync(device, null, CancellationToken.None).GetAwaiter().GetResult();
+                Check(device.VerificationUri.AbsoluteUri == "https://www.pen.dev/login/device?user_code=ABCD-EFGH" &&
+                    session.Email == "registered@example.invalid" && PenDeviceAuth.ComputeDeviceId("fixture-host").Length == 32, "device auth flow");
+            }
+            Check(ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("#otp-email") &&
+                ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("setTimeout") &&
+                ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
+                ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("new-password") &&
+                ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
+            var generatedPassword = RegistrationPage.GeneratePassword();
+            Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit), "generated password policy");
+            logs.Add("PASS Pen device authorization parsing, device ID and Chrome email/code scripts");
+
+            var importedRoot = temp.CreateSubdirectory("imported").FullName;
+            File.WriteAllText(Path.Combine(importedRoot, Modern), A);
+            var importedStore = new ProfileStore(importedRoot, () => false);
+            var imported = importedStore.ImportSession("registered@example.invalid", "fixture-session-token", "FixturePass2468");
+            using (var importedJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(importedRoot, Modern))))
+                Check(imported.Email == "registered@example.invalid" && importedStore.Read().Slots.Count == 2 &&
+                    importedJson.RootElement.GetProperty("token").GetString() == "fixture-session-token" &&
+                    ProfileStore.ReadLoginPassword(imported) == "FixturePass2468", "session import");
+            var runningRoot = temp.CreateSubdirectory("running-import").FullName;
+            File.WriteAllText(Path.Combine(runningRoot, Modern), A);
+            var runningStore = new ProfileStore(runningRoot, () => true);
+            var queued = runningStore.ImportSession("queued@example.invalid", "fixture-queued-token", "QueuedPass2468");
+            Check(File.ReadAllText(Path.Combine(runningRoot, Modern)) == A && runningStore.Read().Active == Guid.Empty && queued.Snapshot != null &&
+                ProfileStore.ReadLoginPassword(queued) == "QueuedPass2468", "running import changed live session");
+            logs.Add("PASS imported sessions keep encrypted passwords and preserve a running Pen session");
             logs.Add("RESULT PASS");
             return 0;
         }
@@ -270,5 +359,14 @@ internal static class Fixture
             yield return child;
             foreach (var item in Descendants(child)) yield return item;
         }
+    }
+
+    private static HttpResponseMessage Json(HttpStatusCode status, string body) => new(status) {
+        Content = new StringContent(body, Encoding.UTF8, "application/json")
+    };
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(reply(request));
     }
 }

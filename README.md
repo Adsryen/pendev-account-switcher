@@ -8,9 +8,15 @@
 
 侧栏的「MCP」页面中的「本机配置」会按本机安装位置生成包含 `name`、`transport`、`command`、`args` 和 `env` 的 JSON。点击「复制配置」即可粘贴到使用该格式的客户端。使用 `--app desktop` 连接本机 Pen。自定义安装时可将 `PEN_MCP_EXE` 设为 MCP 程序的绝对路径，重新打开切换器后生效。
 
+## Chrome 自动注册与临时邮箱
+
+侧栏「自动注册」页面支持兼容 [cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email) 的 Temp 临时邮箱服务。填写部署地址后检测域名，可选填管理员密钥 `x-admin-auth` 与私有站点密码 `x-custom-auth`。程序优先使用 `/admin/new_address` 创建邮箱，并兼容 `/api/new_address`、`/api/parsed_mails`、`/api/mails`。密钥和站点密码保存在 `%LOCALAPPDATA%\PenAccountSwitcher\registration.json`，由 Windows DPAPI 按当前用户加密。
+
+点击「开始注册」会创建一个临时邮箱，申请 pen.dev 设备登录码，并打开带独立临时用户目录的本机 Chrome。程序自动填写邮箱、轮询并提交六位验证码；新账号会继续填写显示名称、生成符合规则的强密码并完成资料创建。Chrome 窗口保持可见，可随时接管页面。设备登录完成后，程序会将会话和登录密码加入账号库；Pen 已关闭时会同时写入 `%USERPROFILE%\.pencil\session-desktop.json`，Pen 正在运行时会保留当前会话并将新账号保存为待切换记录。每次只运行一个注册流程，点击「取消」会停止邮箱轮询和本次 Chrome 自动化。
+
 ## 开发者密钥和远程 MCP
 
-账号卡片 →「…」→「开发者密钥」。粘贴在 Pen 组织设置的 Developer Keys 页面创建的 `PEN_CLI_KEY`，可选填组织名。本机每个账号配置保存一把密钥，支持复制、替换和清除。Windows DPAPI 按当前 Windows 用户加密。工具只在你点击复制时将密钥写入剪贴板。邮箱和登录会话由 Pen 管理。
+账号卡片 →「…」→「账号凭据」可查看和复制邮箱，保存、复制、替换或清除登录密码，也可管理 Pen 组织设置中创建的 `PEN_CLI_KEY` 与组织名称。密码和开发者密钥均由 Windows DPAPI 按账号、按当前 Windows 用户加密，`profiles.json` 只保存密文。自动注册创建的新账号会直接保存生成的密码，旧账号也可在凭据窗口手动补录。
 
 侧栏「MCP」页面同时提供本机配置和远程代理。默认监听 `127.0.0.1`。使用 LAN 或端口映射时，选择 `0.0.0.0`，填写远程客户端可达的主机名、IP 或 HTTPS 反向代理地址，启动后点「复制远程配置」。客户端通过 `/mcp` 操作当前 Pen 画布。所有监听模式均需本次启动的 Bearer 令牌。公网连接请使用 HTTPS 反向代理或 VPN，并按需限制防火墙入站范围。切换到账号页会保留代理，停止代理或退出切换器会结束服务。
 

@@ -6,7 +6,8 @@ using System.Text.Json;
 
 namespace PenAccounts;
 
-internal sealed record Slot(Guid Id, string Name, string? Email = null, Guid? Snapshot = null, string? KeyLabel = null, string? ProtectedKey = null);
+internal sealed record Slot(Guid Id, string Name, string? Email = null, Guid? Snapshot = null, string? KeyLabel = null,
+    string? ProtectedKey = null, string? ProtectedPassword = null);
 internal sealed record Handoff(Guid Source, Guid Target, int FromMask, int ToMask, bool Loading);
 internal sealed record Catalog(int Version, Guid Active, Guid? Previous, List<Slot> Slots, Handoff? Pending);
 
@@ -131,6 +132,39 @@ internal sealed class ProfileStore
         finally { CryptographicOperations.ZeroMemory(clear); }
     }
 
+    internal void SetLoginPassword(Guid account, string? password)
+    {
+        using var guard = Lock();
+        var catalog = Load();
+        RequireReady(catalog);
+        var index = catalog.Slots.FindIndex(s => s.Id == account);
+        if (index < 0) throw new ArgumentException("账号不存在。");
+        catalog.Slots[index] = catalog.Slots[index] with { ProtectedPassword = ProtectPassword(account, password) };
+        Save(catalog);
+    }
+
+    internal static string ReadLoginPassword(Slot slot) => UnprotectPassword(slot.Id,
+        slot.ProtectedPassword ?? throw new InvalidOperationException("这个账号尚未保存登录密码。"));
+
+    private static string? ProtectPassword(Guid account, string? password)
+    {
+        if (password == null) return null;
+        if (password.Length is < 8 or > 256 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit) || password.Any(char.IsControl))
+            throw new ArgumentException("密码至少 8 个字符，并包含大写字母、小写字母和数字。");
+        byte[] clear = Encoding.UTF8.GetBytes(password);
+        try { return Convert.ToBase64String(ProtectedData.Protect(clear, PasswordEntropy(account), DataProtectionScope.CurrentUser)); }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+    }
+
+    private static string UnprotectPassword(Guid account, string protectedValue)
+    {
+        byte[] clear = ProtectedData.Unprotect(Convert.FromBase64String(protectedValue), PasswordEntropy(account), DataProtectionScope.CurrentUser);
+        try { return Encoding.UTF8.GetString(clear); }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+    }
+
+    private static byte[] PasswordEntropy(Guid account) => account.ToByteArray().Concat(Encoding.UTF8.GetBytes("pen-login-password-v1")).ToArray();
+
     public Slot NameSlot(string label, Guid? rename = null)
     {
         using var guard = Lock();
@@ -208,7 +242,7 @@ internal sealed class ProfileStore
         return email == null ? null : new(email, files);
     }
 
-    private Slot PersistLogin(Catalog state, SessionImage image, Slot slot, string name)
+    private Slot PersistLogin(Catalog state, SessionImage image, Slot slot, string name, bool activate = true)
     {
         var generation = Guid.NewGuid();
         string dir = SnapshotPath(generation);
@@ -222,7 +256,7 @@ internal sealed class ProfileStore
         var recorded = slot with { Name = name, Email = image.Email, Snapshot = generation };
         int index = state.Slots.FindIndex(s => s.Id == slot.Id);
         if (index < 0) state.Slots.Add(recorded); else state.Slots[index] = recorded;
-        Save(state with { Active = slot.Id, Previous = state.Active == slot.Id ? state.Previous : state.Active });
+        Save(activate ? state with { Active = slot.Id, Previous = state.Active == slot.Id ? state.Previous : state.Active } : state);
         if (slot.Snapshot is Guid old) TryClearOwnedDirectory(SnapshotPath(old));
         return recorded;
     }
@@ -255,6 +289,55 @@ internal sealed class ProfileStore
         var slot = known ?? (active.Snapshot == null ? active : new Slot(Guid.NewGuid(), image.Email));
         var name = slot.Id == Guid.Empty && slot.Name == "本机默认" ? image.Email : slot.Name;
         return PersistLogin(state, image, slot, name);
+    }
+
+    public Slot ImportSession(string email, string token, string? password = null)
+    {
+        email = email.Trim(); token = token.Trim();
+        if (email.Length is < 3 or > 320 || !email.Contains('@') || email.Any(char.IsControl)) throw new ArgumentException("Pen 账号邮箱无效。");
+        if (token.Length is < 8 or > 16384 || token.Any(char.IsControl)) throw new ArgumentException("Pen 会话令牌无效。");
+        using var guard = Lock();
+        var state = Load();
+        RequireReady(state);
+        var sessionBytes = JsonSerializer.SerializeToUtf8Bytes(new { email, token });
+        if (penIsRunning())
+        {
+            var runningCurrent = state.Slots.Single(s => s.Id == state.Active);
+            var runningTarget = state.Slots.FirstOrDefault(s => SameEmail(s.Email, email)) ??
+                (runningCurrent.Snapshot == null && ReadLogin() == null ? runningCurrent : new Slot(Guid.NewGuid(), email));
+            if (password != null) runningTarget = runningTarget with { ProtectedPassword = ProtectPassword(runningTarget.Id, password) };
+            return PersistLogin(state, new SessionImage(email, new Dictionary<string, byte[]> { [SessionFiles[0]] = sessionBytes }),
+                runningTarget, runningTarget.Id == Guid.Empty && runningTarget.Name == "本机默认" ? email : runningTarget.Name, false);
+        }
+        RequireClosed();
+        var existing = ReadLogin();
+        if (existing != null)
+        {
+            var active = state.Slots.Single(s => s.Id == state.Active);
+            var known = state.Slots.FirstOrDefault(s => SameEmail(s.Email, existing.Email));
+            var slot = known ?? (active.Snapshot == null ? active : new Slot(Guid.NewGuid(), existing.Email));
+            var name = slot.Id == Guid.Empty && slot.Name == "本机默认" ? existing.Email : slot.Name;
+            PersistLogin(state, existing, slot, name);
+            state = Load();
+        }
+        Directory.CreateDirectory(root);
+        string destination = Path.Combine(root, SessionFiles[0]);
+        string temp = Path.Combine(root, ".session-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllBytes(temp, sessionBytes);
+            File.Move(temp, destination, true);
+            string legacy = Path.Combine(root, SessionFiles[1]);
+            if (Exists(legacy, false)) File.Delete(legacy);
+        }
+        finally { File.Delete(temp); }
+        var image = ReadLogin() ?? throw new IOException("Pen 会话写入后无法读取。");
+        var current = state.Slots.Single(s => s.Id == state.Active);
+        var target = state.Slots.FirstOrDefault(s => SameEmail(s.Email, email)) ??
+            (current.Snapshot == null ? current : new Slot(Guid.NewGuid(), email));
+        if (password != null) target = target with { ProtectedPassword = ProtectPassword(target.Id, password) };
+        var targetName = target.Id == Guid.Empty && target.Name == "本机默认" ? email : target.Name;
+        return PersistLogin(state, image, target, targetName);
     }
 
     private string TransferPath(Catalog state, Guid id, bool incoming) =>

@@ -14,9 +14,11 @@ internal sealed class SwitcherForm : Form
     private readonly ActionButton settings = new("设置与关于", "sliders") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
     private readonly RoundedPanel bar = new();
     private readonly ActionButton mcp = new("MCP", "plug") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton registration = new("自动注册", "register") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
     private McpPage? mcpPage;
     private SettingsPage? settingsPage;
-    private enum View { Accounts, Saved, Mcp, Settings }
+    private RegistrationPage? registrationPage;
+    private enum View { Accounts, Saved, Mcp, Registration, Settings }
     private View view;
     private bool closeAfterStop;
     private readonly Panel deck = new();
@@ -45,7 +47,7 @@ internal sealed class SwitcherForm : Form
         record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
-        rail.Controls.AddRange([brand, railTitle, all, saved, mcp, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
+        rail.Controls.AddRange([brand, railTitle, all, saved, mcp, registration, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
         shortcut.Text = "Ctrl + F"; shortcut.ForeColor = Look.Muted; shortcut.BackColor = Color.White;
         searchHint.Text = "搜索"; searchHint.ForeColor = Look.Muted; searchHint.BackColor = Color.White;
         shortcut.Click += (_, _) => search.Focus(); searchHint.Click += (_, _) => search.Focus();
@@ -59,6 +61,7 @@ internal sealed class SwitcherForm : Form
         saved.Click += (_, _) => Navigate(View.Saved);
         settings.Click += (_, _) => Navigate(View.Settings);
         mcp.Click += (_, _) => Navigate(View.Mcp);
+        registration.Click += (_, _) => Navigate(View.Registration);
         search.TextChanged += (_,_) => RenderCards();
         search.GotFocus += (_,_) => bar.Invalidate();
         search.LostFocus += (_,_) => bar.Invalidate();
@@ -69,11 +72,15 @@ internal sealed class SwitcherForm : Form
         using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
         using (var icon = new Icon(resource)) Icon = (Icon)icon.Clone();
         FormClosing += async (_, e) => {
-            if (e.Cancel || closeAfterStop || mcpPage?.NeedsShutdown != true) return;
+            if (e.Cancel || closeAfterStop || (mcpPage?.NeedsShutdown != true && registrationPage?.NeedsShutdown != true)) return;
             e.Cancel = true;
             if (!Enabled) return;
             Enabled = false;
-            try { await mcpPage.Shutdown(); }
+            try
+            {
+                if (mcpPage?.NeedsShutdown == true) await mcpPage.Shutdown();
+                if (registrationPage?.NeedsShutdown == true) await registrationPage.Shutdown();
+            }
             finally { closeAfterStop = true; BeginInvoke(Close); }
         };
         Resize += (_, _) => Arrange(); DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
@@ -82,7 +89,7 @@ internal sealed class SwitcherForm : Form
     }
     private void UpdateNavigation()
     {
-        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (settings, view == View.Settings), (all, view == View.Accounts), (saved, view == View.Saved) })
+        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (registration, view == View.Registration), (settings, view == View.Settings), (all, view == View.Accounts), (saved, view == View.Saved) })
         {
             button.SelectedTab = selected;
             button.Fill = selected ? Color.FromArgb(69, 60, 91) : Look.Deep;
@@ -105,8 +112,10 @@ internal sealed class SwitcherForm : Form
         brand.Text = rw < 180 ? "Pen" : "Pen 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
         all.Bounds = rail.R(12, 116, rw - 24, 37); saved.Bounds = rail.R(12, 156, rw - 24, 37);
         mcp.Bounds = rail.R(12, 196, rw - 24, 37);
-        settings.Bounds = rail.R(12, 236, rw - 24, 37);
+        registration.Bounds = rail.R(12, 236, rw - 24, 37);
+        settings.Bounds = rail.R(12, 276, rw - 24, 37);
         if (mcpPage != null) mcpPage.Bounds = main.Bounds;
+        if (registrationPage != null) registrationPage.Bounds = main.Bounds;
         if (settingsPage != null) settingsPage.Bounds = main.Bounds;
         currentCaption.Bounds = rail.R(22, h - 125, rw - 40, 19); current.Bounds = rail.R(22, h - 102, rw - 42, 31); back.Bounds = rail.R(10, h - 57, rw - 20, 38);
         int mw = w - rw, pad = 26, inner = mw - pad * 2;
@@ -125,9 +134,11 @@ internal sealed class SwitcherForm : Form
     {
         view = next;
         if (next == View.Mcp && mcpPage == null) mcpPage = Mount(new McpPage(LocalMcpConfig.Detect, Clipboard.SetText));
+        if (next == View.Registration && registrationPage == null) registrationPage = Mount(new RegistrationPage(store, running, Reload));
         if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage());
         main.Visible = next is View.Accounts or View.Saved;
         if (mcpPage != null) mcpPage.Visible = next == View.Mcp;
+        if (registrationPage != null) registrationPage.Visible = next == View.Registration;
         if (settingsPage != null) settingsPage.Visible = next == View.Settings;
         if (main.Visible) { savedOnly = next == View.Saved; RenderCards(); }
         UpdateNavigation();
@@ -244,13 +255,13 @@ internal sealed class SwitcherForm : Form
         dialog.Controls.AddRange([label, box, yes, no]); dialog.AcceptButton = yes; dialog.CancelButton = no; dialog.Shown += (_, _) => { box.Select(); box.SelectAll(); };
         if (slot != null)
         {
-            var keys = new ActionButton("开发者密钥") { Bounds = new(18, 97, 120, 34) };
+            var keys = new ActionButton("账号凭据") { Bounds = new(18, 97, 120, 34) };
             keys.Click += (_, _) => {
                 try {
                     var selected = store.Read().Slots.Single(s => s.Id == slot.Id);
                     using var editor = new DeveloperKeyDialog(store, selected);
                     editor.ShowDialog(dialog);
-                } catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "开发者密钥"); }
+                } catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "账号凭据"); }
             };
             dialog.Controls.Add(keys);
         }
