@@ -1,0 +1,84 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.Client;
+
+namespace PenAccounts;
+
+internal sealed class McpBridge : IAsyncDisposable
+{
+    private readonly WebApplication app;
+    private readonly CancellationTokenSource stopping = new();
+    private readonly SemaphoreSlim pen = new(1);
+    private readonly string command;
+    private readonly IReadOnlyList<string> arguments;
+    internal string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    internal string Endpoint => app.Urls.Single() + "/mcp";
+
+    private McpBridge(string command, IReadOnlyList<string> arguments, int port)
+    {
+        this.command = command;
+        this.arguments = arguments;
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
+        builder.Configuration.Sources.Clear();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => {
+            k.Listen(IPAddress.Loopback, port);
+            k.Limits.MaxRequestBodySize = 4 * 1024 * 1024;
+            k.Limits.MaxConcurrentConnections = 32;
+        });
+        builder.Services.AddMcpServer().WithHttpTransport(o => {
+            o.SessionMode = HttpServerSessionMode.Stateless;
+        }).WithListToolsHandler((r, ct) => Forward((client, token) => client.ListToolsAsync(r.Params ?? new(), token), ct))
+          .WithCallToolHandler((r, ct) => Forward((client, token) => client.CallToolAsync(r.Params!, token), ct));
+        app = builder.Build();
+        app.Use(async (http, next) => {
+            var req = http.Request;
+            if (!string.Equals(req.Host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(req.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+            { http.Response.StatusCode = 403; return; }
+            if (req.Headers.TryGetValue("Origin", out var origin) && !string.Equals(origin, "http://" + req.Host, StringComparison.OrdinalIgnoreCase))
+            { http.Response.StatusCode = 403; return; }
+            var auth = req.Headers.Authorization.ToString();
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(auth), Encoding.ASCII.GetBytes("Bearer " + Token)))
+            { http.Response.Headers.WWWAuthenticate = "Bearer"; http.Response.StatusCode = 401; return; }
+            await next(http);
+        });
+        app.MapMcp("/mcp");
+    }
+
+    internal static async Task<McpBridge> Start(string command, IReadOnlyList<string> args, int port)
+    {
+        var bridge = new McpBridge(command, args, port);
+        try { await bridge.app.StartAsync().ConfigureAwait(false); return bridge; }
+        catch { await bridge.DisposeAsync(); throw; }
+    }
+
+    private async ValueTask<T> Forward<T>(Func<McpClient, CancellationToken, ValueTask<T>> action, CancellationToken ct)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, stopping.Token);
+        lifetime.CancelAfter(TimeSpan.FromMinutes(4));
+        await pen.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        try
+        {
+            var transport = new StdioClientTransport(new StdioClientTransportOptions { Command = command, Arguments = arguments.ToArray(), Name = "pencil" });
+            await using var client = await McpClient.CreateAsync(transport, cancellationToken: lifetime.Token).ConfigureAwait(false);
+            return await action(client, lifetime.Token).ConfigureAwait(false);
+        }
+        finally { pen.Release(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        stopping.Cancel();
+        try { await app.StopAsync().ConfigureAwait(false); }
+        finally { await app.DisposeAsync().ConfigureAwait(false); stopping.Dispose(); pen.Dispose(); }
+    }
+}

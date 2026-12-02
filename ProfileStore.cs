@@ -1,10 +1,12 @@
 using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Text;
 using System.Security.Principal;
 using System.Text.Json;
 
 namespace PenAccounts;
 
-internal sealed record Slot(Guid Id, string Name);
+internal sealed record Slot(Guid Id, string Name, string? Email = null, Guid? Snapshot = null, string? KeyLabel = null, string? ProtectedKey = null);
 internal sealed record Handoff(Guid Source, Guid Target, int FromMask, int ToMask, bool Loading);
 internal sealed record Catalog(int Version, Guid Active, Guid? Previous, List<Slot> Slots, Handoff? Pending);
 
@@ -100,6 +102,35 @@ internal sealed class ProfileStore
 
     public Catalog Read() { using var guard = Lock(); return Load(); }
 
+    internal void SetDeveloperKey(Guid account, string? key, string? organization)
+    {
+        using var guard = Lock();
+        var catalog = Load();
+        RequireReady(catalog);
+        var index = catalog.Slots.FindIndex(s => s.Id == account);
+        if (index < 0) throw new ArgumentException("账号不存在。");
+        string? encrypted = null;
+        if (key != null)
+        {
+            key = key.Trim();
+            if (key.Length is 0 or > 4096 || key.Any(char.IsWhiteSpace) || key.Any(char.IsControl))
+                throw new ArgumentException("请输入一串完整的开发者密钥。");
+            var clear = Encoding.UTF8.GetBytes(key);
+            try { encrypted = Convert.ToBase64String(ProtectedData.Protect(clear, account.ToByteArray(), DataProtectionScope.CurrentUser)); }
+            finally { CryptographicOperations.ZeroMemory(clear); }
+        }
+        catalog.Slots[index] = catalog.Slots[index] with { ProtectedKey = encrypted, KeyLabel = encrypted == null ? null : organization?.Trim() };
+        Save(catalog);
+    }
+
+    internal static string ReadDeveloperKey(Slot slot)
+    {
+        var clear = ProtectedData.Unprotect(Convert.FromBase64String(slot.ProtectedKey ?? throw new InvalidOperationException("请先保存密钥。")),
+            slot.Id.ToByteArray(), DataProtectionScope.CurrentUser);
+        try { return Encoding.UTF8.GetString(clear); }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+    }
+
     public Slot NameSlot(string label, Guid? rename = null)
     {
         using var guard = Lock();
@@ -115,6 +146,7 @@ internal sealed class ProfileStore
         {
             int i = state.Slots.FindIndex(s => s.Id == rename);
             if (i < 0) throw new ArgumentException("配置不存在。");
+            slot = state.Slots[i] with { Name = label };
             state.Slots[i] = slot;
         }
         Save(state);
@@ -139,6 +171,95 @@ internal sealed class ProfileStore
         return mask;
     }
 
+    private sealed record SessionImage(string Email, Dictionary<string, byte[]> Files);
+    private static bool SameEmail(string? first, string? second) => StringComparer.OrdinalIgnoreCase.Equals(first, second);
+    private string SnapshotPath(Guid id) => Path.Combine(vault, "saved-" + id.ToString("N"));
+    private string Scratch(bool incoming) => Path.Combine(vault, incoming ? "handoff-in" : "handoff-out");
+
+    private SessionImage? ReadLogin()
+    {
+        var files = new Dictionary<string, byte[]>();
+        string? email = null;
+        foreach (var name in SessionFiles)
+        {
+            var path = Path.Combine(root, name);
+            if (!Exists(path, false)) continue;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > 4 * 1024 * 1024) throw new IOException("会话文件大小异常。");
+            var bytes = new byte[checked((int)stream.Length)];
+            stream.ReadExactly(bytes);
+            try
+            {
+                using var json = JsonDocument.Parse(bytes);
+                var entry = json.RootElement;
+                if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("email", out var address) ||
+                    address.ValueKind != JsonValueKind.String || !entry.TryGetProperty(name == SessionFiles[0] ? "token" : "licenseToken", out var auth) ||
+                    auth.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(auth.GetString()))
+                    throw new InvalidDataException("请先在 Pen 中完成登录。");
+                var found = address.GetString()?.Trim();
+                if (string.IsNullOrEmpty(found) || found.Length > 320 || found.Any(char.IsControl))
+                    throw new InvalidDataException("Pen 会话中的账号信息不完整。");
+                if (email != null && !SameEmail(email, found)) throw new InvalidDataException("两份会话指向不同账号，请重新登录 Pen 后记录。");
+                email = found;
+            }
+            catch (JsonException) { throw new InvalidDataException("Pen 正在更新会话，请稍后重试。"); }
+            files.Add(name, bytes);
+        }
+        return email == null ? null : new(email, files);
+    }
+
+    private Slot PersistLogin(Catalog state, SessionImage image, Slot slot, string name)
+    {
+        var generation = Guid.NewGuid();
+        string dir = SnapshotPath(generation);
+        Directory.CreateDirectory(dir);
+        foreach (var (file, bytes) in image.Files)
+        {
+            using var output = new FileStream(Path.Combine(dir, file), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            output.Write(bytes);
+            output.Flush(true);
+        }
+        var recorded = slot with { Name = name, Email = image.Email, Snapshot = generation };
+        int index = state.Slots.FindIndex(s => s.Id == slot.Id);
+        if (index < 0) state.Slots.Add(recorded); else state.Slots[index] = recorded;
+        Save(state with { Active = slot.Id, Previous = state.Active == slot.Id ? state.Previous : state.Active });
+        if (slot.Snapshot is Guid old) TryClearOwnedDirectory(SnapshotPath(old));
+        return recorded;
+    }
+
+    private static void ClearOwnedFiles(string dir)
+    {
+        if (!Exists(dir, true)) return;
+        foreach (var name in SessionFiles)
+        {
+            var file = Path.Combine(dir, name);
+            if (Exists(file, false)) File.Delete(file);
+        }
+    }
+
+    private static void TryClearOwnedDirectory(string dir)
+    {
+        try { ClearOwnedFiles(dir); if (Exists(dir, true)) Directory.Delete(dir, false); }
+        catch (IOException) { /* A locked obsolete copy can be retained safely. */ }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public Slot RecordCurrent()
+    {
+        using var guard = Lock();
+        var state = Load();
+        RequireReady(state);
+        var image = ReadLogin() ?? throw new InvalidOperationException("请先在 Pen 中登录，再点击记录当前账号。");
+        var active = state.Slots.Single(s => s.Id == state.Active);
+        var known = state.Slots.FirstOrDefault(s => SameEmail(s.Email, image.Email));
+        var slot = known ?? (active.Snapshot == null ? active : new Slot(Guid.NewGuid(), image.Email));
+        var name = slot.Id == Guid.Empty && slot.Name == "本机默认" ? image.Email : slot.Name;
+        return PersistLogin(state, image, slot, name);
+    }
+
+    private string TransferPath(Catalog state, Guid id, bool incoming) =>
+        state.Slots.Single(s => s.Id == id).Snapshot.HasValue ? Scratch(incoming) : SlotPath(id);
+
     public void Switch(Guid target)
     {
         using var guard = Lock();
@@ -147,8 +268,30 @@ internal sealed class ProfileStore
         if (!state.Slots.Any(s => s.Id == target)) throw new ArgumentException("找不到选中的配置。");
         if (state.Active == target) return;
         RequireClosed();
-        var sourceDir = SlotPath(state.Active);
-        var targetDir = SlotPath(target);
+        var current = state.Slots.Single(s => s.Id == state.Active);
+        var next = state.Slots.Single(s => s.Id == target);
+        if (current.Snapshot.HasValue)
+        {
+            var live = ReadLogin();
+            if (live != null && !SameEmail(current.Email, live.Email))
+                throw new IOException("Pen 已登录其他账号。请先点击“记录当前账号”，再切换。");
+            if (live != null) PersistLogin(state, live, current, current.Name);
+            ClearOwnedFiles(Scratch(false));
+        }
+        var sourceDir = TransferPath(state, state.Active, false);
+        var targetDir = TransferPath(state, target, true);
+        if (next.Snapshot is Guid saved)
+        {
+            var dir = SnapshotPath(saved);
+            if (!Exists(dir, true) || Mask(dir) == 0) throw new IOException("找不到保存的会话，请重新登录并记录。");
+            ClearOwnedFiles(targetDir);
+            Directory.CreateDirectory(targetDir);
+            foreach (var name in SessionFiles)
+            {
+                var file = Path.Combine(dir, name);
+                if (Exists(file, false)) File.Copy(file, Path.Combine(targetDir, name));
+            }
+        }
         foreach (string path in new[] { sourceDir, targetDir })
             if (!Exists(path, true)) Directory.CreateDirectory(path);
         if (Mask(sourceDir) != 0) throw new IOException("当前配置的存档位置已有会话文件，请先检查文件冲突。");
@@ -188,12 +331,13 @@ internal sealed class ProfileStore
         RequireClosed();
         if (!h.Loading)
         {
-            MoveSet(root, SlotPath(h.Source), h.FromMask, "park");
+            MoveSet(root, TransferPath(state, h.Source, false), h.FromMask, "park");
             h = h with { Loading = true };
             Save(state with { Pending = h });
             checkpoint?.Invoke("loading");
         }
-        MoveSet(SlotPath(h.Target), root, h.ToMask, "restore");
+        MoveSet(TransferPath(state, h.Target, true), root, h.ToMask, "restore");
         Save(state with { Active = h.Target, Previous = h.Source, Pending = null });
+        if (state.Slots.Single(s => s.Id == h.Source).Snapshot.HasValue) TryClearOwnedDirectory(Scratch(false));
     }
 }

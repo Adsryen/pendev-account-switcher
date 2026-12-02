@@ -15,6 +15,7 @@ internal static class Program
             bool acquired;
             try { acquired = instance.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
             if (!acquired) { MessageBox.Show("切换器已经打开。请使用现有窗口。", "Pen 账号切换器"); return 0; }
+            Appearance.Load();
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pencil");
             Application.Run(new SwitcherForm(new ProfileStore(root, PenClient.IsRunning), PenClient.IsRunning, PenClient.Launch));
             return 0;

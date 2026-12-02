@@ -13,3 +13,18 @@ dist/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# local verification reports may contain machine paths
+/verification/
+
+# Local editor instructions and fixture preview
+/AGENTS.md
+/.trae/
+/docs/account-library.png
+
+# Private Pen session files and local environment
+session-desktop.json
+license-token.json
+.env
+.env.local
+*.sync-conflict-*

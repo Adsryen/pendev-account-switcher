@@ -1,3 +1,5 @@
+using System.Drawing.Drawing2D;
+
 namespace PenAccounts;
 
 internal sealed class SwitcherForm : Form
@@ -6,132 +8,218 @@ internal sealed class SwitcherForm : Form
     private readonly Func<bool> running;
     private readonly Action launch;
     private readonly Func<Task<bool>> closePen;
-    private readonly ListView list = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
-        MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.FixedSingle,
-        AccessibleName = "本机账号配置" };
-    private readonly Label active = new() { AutoSize = true, Font = new Font("Microsoft YaHei UI", 16, FontStyle.Bold) };
-    private readonly Label info = new() { AutoSize = true, ForeColor = Color.FromArgb(69, 80, 95) };
-    private readonly Label feedback = new() { AutoSize = true, ForeColor = Color.FromArgb(48, 81, 111), MaximumSize = new Size(680, 0) };
-    private readonly Button add = Btn("添加账号…"), rename = Btn("重命名…"), back = Btn("切回上一个"), start = Btn("打开 Pen"),
-        change = Btn("切换并启动 Pen"), repair = Btn("恢复中断的切换");
-    private readonly System.Windows.Forms.Timer clock = new() { Interval = 1500 };
+    private readonly Panel rail = new(), main = new(), cards = new() { AccessibleName = "账号卡片" };
+    private readonly Label title = LabelOf(24, true), subtitle = LabelOf(9), section = LabelOf(11, true), feedback = LabelOf(9),
+        status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
+    private readonly ActionButton settings = new("设置与关于", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly RoundedPanel bar = new();
+    private readonly ActionButton mcp = new("本机 MCP 配置", "config") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton bridge = new("远程 MCP 代理", "swap") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly Panel deck = new();
+    private readonly VScrollBar scroll = new() { Visible = false };
+    private readonly Label hint = LabelOf(9.5f);
+    private readonly TextBox search = new() { BorderStyle = BorderStyle.None, PlaceholderText = "名称或邮箱", AccessibleName = "搜索账号" };
+    private readonly ActionButton all = new("全部账号", "grid"), saved = new("已记录账号", "save"),
+        record = new("记录当前账号", "save"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
+    private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
     private Catalog? state;
-    private bool busy;
-    private Guid? SelectedId => list.SelectedItems.Count == 1 ? (Guid)list.SelectedItems[0].Tag! : null;
-    private static Button Btn(string text) => new() { Text = text, AutoSize = true, MinimumSize = new Size(90, 34), Padding = new Padding(6, 1, 6, 1) };
+    private bool savedOnly, busy;
+    private static Label LabelOf(float size, bool bold = false) => new() { Font = Look.Font(size, bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Look.Ink };
 
     public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null)
     {
-        this.store = store;
-        this.running = running;
-        this.launch = launch;
-        this.closePen = closePen ?? PenClient.CloseGracefully;
-        Text = "Pen 账号切换器";
-        Font = new Font("Microsoft YaHei UI", 9F);
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(740, 460);
-        MinimumSize = new Size(680, 470);
-        BackColor = Color.White;
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22, 18, 22, 16), ColumnCount = 1, RowCount = 6 };
-        for (int i = 0; i < 6; i++) layout.RowStyles.Add(i == 2 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.Controls.Add(active, 0, 0);
-        info.Margin = new Padding(3, 2, 3, 14);
-        layout.Controls.Add(info, 0, 1);
-        list.Columns.Add("账号配置", 360);
-        list.Columns.Add("状态", 170);
-        list.Resize += (_, _) => list.Columns[0].Width = Math.Max(175, list.ClientSize.Width - list.Columns[1].Width - 8);
-        layout.Controls.Add(list, 0, 2);
-        var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        tools.Controls.AddRange([add, rename, back, repair]);
-        layout.Controls.Add(tools, 0, 3);
-        feedback.Margin = new Padding(3, 5, 3, 8);
-        feedback.Text = "新账号首次在 Pen 内登录，之后可以直接切换。";
-        layout.Controls.Add(feedback, 0, 4);
-        var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
-        change.BackColor = Color.FromArgb(32, 89, 145);
-        change.ForeColor = Color.White;
-        change.FlatStyle = FlatStyle.Flat;
-        actions.Controls.AddRange([change, start]);
-        layout.Controls.Add(actions, 0, 5);
-        Controls.Add(layout);
-        list.SelectedIndexChanged += (_, _) => UpdateButtons();
-        add.Click += (_, _) => EditName(false);
-        rename.Click += (_, _) => EditName(true);
-        change.Click += async (_, _) => await SwitchSelected(SelectedId);
-        list.DoubleClick += async (_, _) => await SwitchSelected(SelectedId);
-        back.Click += async (_, _) => await SwitchSelected(state?.Previous);
+        this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
+        Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
+        AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
+        rail.BackColor = Look.Deep; main.BackColor = Look.Canvas; cards.BackColor = Look.Canvas; bar.BackColor = Look.Canvas;
+        brand.Text = "Pen / 账号库"; brand.ForeColor = Color.White;
+        railTitle.Text = "工作区"; railTitle.ForeColor = Color.FromArgb(186, 179, 201);
+        currentCaption.Text = "当前配置"; currentCaption.ForeColor = railTitle.ForeColor; current.ForeColor = Color.White;
+        foreach (var button in new[] { all, saved, back }) { button.AlignLeft = true; button.Stroke = null; }
+        back.Fill = Look.Deep; back.Ink = Color.White;
+        record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
+        subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
+        status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
+        rail.Controls.AddRange([brand, railTitle, all, saved, mcp, bridge, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
+        hint.Text = "搜索账号"; hint.BackColor = Color.White; hint.ForeColor = Look.Muted; hint.Click += (_, _) => search.Focus();
+        bar.Controls.AddRange([search,hint]);
+        cards.Controls.AddRange([deck,scroll]);
+        scroll.ValueChanged += (_,_) => deck.Top = -scroll.Value;
+        cards.MouseWheel += ScrollCards; deck.MouseWheel += ScrollCards; Controls.AddRange([rail, main]);
+        rail.Paint += (_, e) => PaintRail(e.Graphics);
+        bar.Paint += (_, e) => { var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; var b = bar.ClientRectangle; b.Inflate(-1, -1); Look.Surface(g, b, bar.U(9), Color.White, search.Focused ? Look.Purple : Look.Edge); Look.Glyph(g, "search", bar.R(14, 11, 18, 18), Look.Muted); };
+        all.Click += (_, _) => SetFilter(false); saved.Click += (_, _) => SetFilter(true);
+        bridge.Click += (_, _) => { using var dialog = new BridgeDialog(); dialog.ShowDialog(this); };
+        settings.Click += (_, _) => { using var dialog = new SettingsDialog(); dialog.ShowDialog(this); };
+        mcp.Click += (_, _) =>
+        {
+            using var dialog = new McpConfigDialog(LocalMcpConfig.Detect(), Clipboard.SetText);
+            dialog.ShowDialog(this);
+        };
+        search.TextChanged += (_,_) => RenderCards();
+        search.GotFocus += (_,_) => bar.Invalidate(); search.LostFocus += (_,_) => bar.Invalidate();
+        add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
-        start.Click += (_, _) => { try { launch(); } catch (Exception e) { ShowFailure(e); } };
-        clock.Tick += (_, _) => UpdateButtons();
-        FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
-        Shown += (_, _) => { Reload(); clock.Start(); };
-        FormClosed += (_, _) => clock.Dispose();
+        clock.Tick += (_, _) => { Appearance.Refresh(); UpdateState(); }; Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
+        FormClosed += (_, _) => clock.Dispose(); FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+        Resize += (_, _) => Arrange(); DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
+        KeyPreview = true; KeyDown += (_, e) => { if (e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; } };
+        Arrange();
     }
-
-    private void ShowFailure(Exception e)
+    private void PaintRail(Graphics g)
     {
-        feedback.Text = e.Message;
-        feedback.ForeColor = Color.DarkRed;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Look.Surface(g, rail.R(19, 27, 34, 34), rail.U(9), Look.Purple);
+        Look.Glyph(g, "pen", rail.R(26, 34, 20, 20), Color.White);
+        using var line = new Pen(Color.FromArgb(65, 60, 79));
+        g.DrawLine(line, rail.U(18), rail.Height - rail.U(135), rail.Width - rail.U(18), rail.Height - rail.U(135));
     }
-
-    private void Reload(Guid? select = null)
+    private void Arrange()
     {
+        int w = this.LogicalWidth(), h = this.LogicalHeight(), rw = w < 850 ? 168 : 193;
+        rail.Bounds = this.R(0, 0, rw, h); main.Bounds = this.R(rw, 0, w - rw, h);
+        brand.Text = rw < 180 ? "Pen" : "Pen / 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
+        all.Bounds = rail.R(12, 116, rw - 24, 37); saved.Bounds = rail.R(12, 156, rw - 24, 37);
+        mcp.Bounds = rail.R(12, 196, rw - 24, 37);
+        bridge.Bounds = rail.R(12, 236, rw - 24, 37);
+        settings.Bounds = rail.R(12, 276, rw - 24, 37);
+        currentCaption.Bounds = rail.R(22, h - 125, rw - 40, 19); current.Bounds = rail.R(22, h - 102, rw - 42, 31); back.Bounds = rail.R(10, h - 57, rw - 20, 38);
+        int mw = w - rw, pad = mw < 630 ? 20 : 32, inner = mw - pad * 2;
+        title.Bounds = main.R(pad, 25, inner - 145, 52); subtitle.Bounds = main.R(pad + 1, 82, inner, 23);
+        record.Bounds = main.R(mw - pad - 139, 37, 139, 41); bar.Bounds = main.R(pad, 125, inner, 41);
+        search.SetBounds(bar.U(114), Math.Max(1, (bar.Height - search.PreferredHeight) / 2), Math.Max(1, bar.Width - bar.U(126)), search.PreferredHeight);
+        hint.Bounds = bar.R(43, 2, 68, 36);
+        section.Bounds = main.R(pad, 183, inner - 140, 35); add.Bounds = main.R(mw - pad - 110, 183, 110, 34);
+        cards.Bounds = main.R(pad, 229, inner, Math.Max(42, h - 291));
+        feedback.Bounds = main.R(pad, h - 51, inner - 144, 34); status.Bounds = main.R(mw - pad - 137, h - 51, 137, 34);
+        repair.Bounds = main.R(mw - pad - 140, 183, 140, 34);
+        rail.Invalidate(); PositionCards();
+    }
+    private void SetFilter(bool history)
+    {
+        savedOnly = history; RenderCards();
+    }
+    private void PositionCards()
+    {
+        int contentWidth = cards.LogicalWidth() - 2;
+        if (contentWidth < 1 || cards.Height < 1) return;
+        bool empty = deck.Controls.Count == 0 || deck.Controls[0] is not AccountCard;
+        int HeightFor(int columns) => empty ? 84 : (deck.Controls.Count + columns - 1) / columns * 148 - 15;
+        int columns = contentWidth >= 515 ? 2 : 1;
+        bool overflow = HeightFor(columns) > cards.LogicalHeight();
+        if (overflow) contentWidth -= SystemInformation.VerticalScrollBarWidth * 96 / DeviceDpi + 5;
+        columns = contentWidth >= 515 ? 2 : 1;
+        int height = HeightFor(columns);
+        int width = (contentWidth - (columns - 1) * 14) / columns;
+        scroll.Visible = overflow;
+        scroll.Bounds = new Rectangle(cards.Width - SystemInformation.VerticalScrollBarWidth, 0, SystemInformation.VerticalScrollBarWidth, cards.Height);
+        scroll.LargeChange = cards.Height;
+        scroll.Maximum = Math.Max(0, cards.U(height) - 1);
+        scroll.Value = overflow ? Math.Min(scroll.Value, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1)) : 0;
+        deck.SetBounds(0, -scroll.Value, cards.U(contentWidth), Math.Max(cards.Height, cards.U(height)));
+        for (int i = 0; i < deck.Controls.Count; i++)
+            deck.Controls[i].Bounds = empty ? cards.R(0, 0, contentWidth, 84) : cards.R(i % columns * (width + 14), i / columns * 148, width, 133);
+    }
+    private void ScrollCards(object? sender, MouseEventArgs e)
+    {
+        if (!scroll.Visible) return;
+        scroll.Value = Math.Clamp(scroll.Value - Math.Sign(e.Delta) * cards.U(54), 0, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1));
+        if (e is HandledMouseEventArgs wheel) wheel.Handled = true;
+    }
+    private void RevealCard(AccountCard card)
+    {
+        int offset = scroll.Value;
+        if (card.Top < offset) offset = card.Top;
+        else if (card.Bottom > offset + cards.Height) offset = card.Bottom - cards.Height;
+        scroll.Value = Math.Clamp(offset, 0, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1));
+    }
+    private void RenderCards()
+    {
+        deck.SuspendLayout(); scroll.Value = 0;
         try
         {
-            state = store.Read();
-            list.BeginUpdate();
-            try
+            while (deck.Controls.Count > 0) deck.Controls[0].Dispose();
+            title.Text = savedOnly ? "已记录账号" : "账号库";
+            subtitle.Text = savedOnly ? "从保存的登录会话切回账号。" : "管理本机 Pen 的登录账号与配置。";
+            foreach (var (button, on) in new[] { (all, !savedOnly), (saved, savedOnly) })
+            { button.Fill = on ? Color.FromArgb(69, 60, 91) : Look.Deep; button.Ink = on ? Color.White : Color.FromArgb(206, 201, 217); button.Invalidate(); }
+            if (state == null) return;
+            current.Text = state.Pending != null ? "等待恢复" : state.Slots.First(s => s.Id == state.Active).Name;
+            string query = search.Text.Trim();
+            var found = state.Slots.Where(s => (!savedOnly || s.Snapshot.HasValue) &&
+                (s.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) || (s.Email?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)))
+                .OrderByDescending(s => s.Id == state.Active).ThenByDescending(s => s.Id == state.Previous).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            section.Text = (query.Length > 0 ? "搜索结果" : savedOnly ? "登录记录" : "全部账号") + "  ·  " + found.Count;
+            foreach (var slot in found)
             {
-                list.Items.Clear();
-                foreach (var s in state.Slots)
-                {
-                    string status = s.Id == state.Active ? "当前配置" : s.Id == state.Previous ? "上一个" : "可切换";
-                    var row = new ListViewItem([s.Name, status]) { Tag = s.Id };
-                    list.Items.Add(row);
-                    if (s.Id == (select ?? state.Active)) { row.Selected = true; row.Focused = true; row.EnsureVisible(); }
-                }
+                bool active = slot.Id == state.Active;
+                var card = new AccountCard(slot, active, slot.Id == state.Previous,
+                    async () => { if (active) { try { launch(); } catch (Exception e) { ShowFailure(e); } } else await SwitchSelected(slot.Id); }, () => EditName(slot));
+                card.MouseWheel += ScrollCards;
+                foreach (Control action in card.Controls) action.Enter += (_,_) => RevealCard(card);
+                deck.Controls.Add(card);
             }
-            finally { list.EndUpdate(); }
-            active.Text = state.Pending != null ? "切换等待恢复" : "当前配置 · " + state.Slots.Single(s => s.Id == state.Active).Name;
+            if (found.Count == 0) deck.Controls.Add(new Label { Text = query.Length > 0 ? "没有匹配的账号，试试其他名称或邮箱。" : "在 Pen 中登录后，点击右上角的「记录当前账号」。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Look.Muted, Font = Font });
+            PositionCards();
         }
-        catch (Exception e) { state = null; active.Text = "无法读取账号配置"; ShowFailure(e); }
-        UpdateButtons();
+        finally { Appearance.Apply(deck); deck.ResumeLayout(); }
+        UpdateState();
     }
-
-    private void UpdateButtons()
+    private void Reload()
+    {
+        try { state = store.Read(); RenderCards(); }
+        catch (Exception e) { state = null; current.Text = "读取失败"; RenderCards(); ShowFailure(e); }
+        UpdateState();
+    }
+    private void UpdateState()
     {
         bool ready = state != null && state.Pending == null && !busy;
-        add.Enabled = ready;
-        rename.Enabled = ready && SelectedId.HasValue;
-        back.Enabled = ready && state?.Previous != null;
-        start.Enabled = ready;
-        change.Enabled = ready && SelectedId.HasValue && SelectedId != state?.Active;
-        repair.Visible = state?.Pending != null;
-        repair.Enabled = !busy;
-        if (!busy) info.Text = running() ? "Pen 正在运行 · 切换时会请求正常退出" : "Pen 已关闭";
+        cards.Enabled = ready; record.Enabled = ready; add.Enabled = ready; back.Enabled = ready && state?.Previous != null;
+        repair.Visible = state?.Pending != null; add.Visible = !repair.Visible; repair.Enabled = !busy;
+        if (!busy) status.Text = running() ? "●  Pen 正在运行" : "○  Pen 已关闭";
     }
-
-    private void EditName(bool edit)
+    private void ShowFailure(Exception e) { feedback.ForeColor = Appearance.Ink(Color.Firebrick); feedback.Text = e.Message; }
+    private void Record()
     {
-        var existing = edit ? state?.Slots.Find(s => s.Id == SelectedId) : null;
-        if (edit && existing == null) return;
-        using var dialog = new Form { Text = edit ? "重命名账号配置" : "添加账号配置", Font = Font,
-            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-            ClientSize = new Size(380, 135), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false };
-        var name = new TextBox { Left = 16, Top = 37, Width = 348, Text = existing?.Name ?? "", MaxLength = 48, AccessibleName = "配置名称" };
-        var save = Btn("保存");
-        save.Location = new Point(171, 82); save.DialogResult = DialogResult.OK;
-        var cancel = Btn("取消");
-        cancel.Location = new Point(270, 82); cancel.DialogResult = DialogResult.Cancel;
-        dialog.Controls.AddRange([new Label { Text = "配置名称", AutoSize = true, Left = 16, Top = 10 }, name, save, cancel]);
-        dialog.AcceptButton = save; dialog.CancelButton = cancel;
-        dialog.Shown += (_, _) => { name.Select(); name.SelectAll(); };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        try { var slot = store.NameSlot(name.Text, existing?.Id); Reload(slot.Id); feedback.ForeColor = SystemColors.ControlText; feedback.Text = edit ? "名称已保存。" : "配置已创建。选择“切换并启动 Pen”完成首次登录。"; }
+        try { store.RecordCurrent(); search.Clear(); savedOnly = true; Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = "已保存当前账号的登录会话。"; }
         catch (Exception e) { ShowFailure(e); }
     }
-
+    private void EditName(Slot? slot)
+    {
+        using var dialog = new Form
+        {
+            Text = slot == null ? "新建配置" : "编辑账号",
+            Font = Font,
+            BackColor = Look.Canvas,
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            ClientSize = new Size(366, 150),
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false
+        };
+        var label = LabelOf(10, true); label.Text = "配置名称"; label.SetBounds(18, 13, 325, 24);
+        var box = new TextBox { Text = slot?.Name ?? "", MaxLength = 48, Bounds = new(18, 45, 330, 30) };
+        var yes = new ActionButton("保存") { Fill = Look.Purple, Ink = Color.White, Stroke = null, DialogResult = DialogResult.OK, Bounds = new(252, 97, 96, 34) };
+        var no = new ActionButton("取消") { DialogResult = DialogResult.Cancel, Bounds = new(158, 97, 88, 34) };
+        dialog.Controls.AddRange([label, box, yes, no]); dialog.AcceptButton = yes; dialog.CancelButton = no; dialog.Shown += (_, _) => { box.Select(); box.SelectAll(); };
+        if (slot != null)
+        {
+            var keys = new ActionButton("开发者密钥") { Bounds = new(18, 97, 120, 34) };
+            keys.Click += (_, _) => {
+                try {
+                    var selected = store.Read().Slots.Single(s => s.Id == slot.Id);
+                    using var editor = new DeveloperKeyDialog(store, selected);
+                    editor.ShowDialog(dialog);
+                } catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "开发者密钥"); }
+            };
+            dialog.Controls.Add(keys);
+        }
+        dialog.Shown += (_, _) => Appearance.Apply(dialog);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try { store.NameSlot(box.Text, slot?.Id); if (slot == null) { savedOnly = false; search.Clear(); } Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = slot == null ? "配置已创建。点击卡片上的「切换账号」进入 Pen。" : "名称已保存。"; }
+        catch (Exception e) { ShowFailure(e); }
+    }
     private async Task SwitchSelected(Guid? target, bool recover = false)
     {
         if (busy || state == null || (!recover && (!target.HasValue || target == state.Active))) return;
@@ -139,13 +227,13 @@ internal sealed class SwitcherForm : Form
         if (requestClose && MessageBox.Show(this, "请先保存 Pen 中的文档。现在请求 Pen 正常退出并切换配置？",
             Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
         busy = true;
-        UpdateButtons();
+        UpdateState();
         try
         {
-            info.Text = "正在等待 Pen 退出…";
+            status.Text = "正在等待 Pen 退出…";
             if (requestClose && !await closePen()) throw new IOException("Pen 仍在运行。请保存文档并从 Pen 菜单完全退出后重试。");
             if (recover) store.Recover(); else store.Switch(target!.Value);
-            feedback.ForeColor = Color.FromArgb(30, 104, 69);
+            feedback.ForeColor = Appearance.Ink(Color.FromArgb(30, 104, 69));
             feedback.Text = "配置已切换。";
             try { launch(); } catch (Exception e) { ShowFailure(new IOException("配置已切换。启动 Pen 失败：" + e.Message)); }
         }

@@ -1,0 +1,142 @@
+using System.Drawing.Drawing2D;
+
+namespace PenAccounts;
+
+internal static class Look
+{
+    internal static readonly Color Ink = Color.FromArgb(34, 30, 44), Muted = Color.FromArgb(96, 92, 108),
+        Canvas = Color.FromArgb(248, 247, 251), Edge = Color.FromArgb(222, 219, 230),
+        Purple = Color.FromArgb(100, 72, 184), Deep = Color.FromArgb(38, 34, 51),
+        Lilac = Color.FromArgb(239, 234, 251), Green = Color.FromArgb(24, 113, 85);
+    internal static Font Font(float size, bool bold = false) => new("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular);
+    internal static int U(this Control c, int n) => (int)Math.Round(n * c.DeviceDpi / 96f);
+    internal static Rectangle R(this Control c, int x, int y, int w, int h) => new(c.U(x), c.U(y), c.U(w), c.U(h));
+    internal static int LogicalWidth(this Control c) => (int)(c.ClientSize.Width * 96f / c.DeviceDpi);
+    internal static int LogicalHeight(this Control c) => (int)(c.ClientSize.Height * 96f / c.DeviceDpi);
+    internal static GraphicsPath Round(RectangleF r, float radius)
+    {
+        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        var path = new GraphicsPath();
+        if (d <= 1) { path.AddRectangle(r); return path; }
+        path.AddArc(r.X, r.Y, d, d, 180, 90); path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); path.AddArc(r.X, r.Bottom - d, d, d, 90, 90); path.CloseFigure(); return path;
+    }
+    internal static void Surface(Graphics g, RectangleF r, float radius, Color fill, Color? border = null)
+    {
+        if (r.Width < 2 || r.Height < 2) return;
+        using var shape = Round(r, radius); using var brush = new SolidBrush(Appearance.Fill(fill)); g.FillPath(brush, shape);
+        if (border.HasValue) { using var pen = new Pen(Appearance.Fill(border.Value)); g.DrawPath(pen, shape); }
+    }
+    internal static void Text(Graphics g, string value, Font f, Color color, Rectangle rect, bool center = false)
+    {
+        TextRenderer.DrawText(g, value, f, rect, Appearance.Ink(color), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+    }
+    internal static void Glyph(Graphics g, string key, Rectangle rect, Color color)
+    {
+        var save = g.Save(); g.TranslateTransform(rect.X, rect.Y); g.ScaleTransform(rect.Width / 24f, rect.Height / 24f);
+        using var p = new Pen(Appearance.Ink(color), 1.7f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+        void Line(int x, int y, int xx, int yy) => g.DrawLine(p, x, y, xx, yy);
+        switch (key)
+        {
+            case "grid": foreach (int x in new[] { 3, 14 }) foreach (int y in new[] { 3, 14 }) { using var a = Round(new(x, y, 7, 7), 1.4f); g.DrawPath(p, a); } break;
+            case "history": g.DrawArc(p, 4, 4, 16, 16, 212, 300); Line(3, 4, 3, 10); Line(3, 10, 9, 10); Line(12, 7, 12, 12); Line(12, 12, 16, 14); break;
+            case "config": Line(8, 7, 3, 12); Line(3, 12, 8, 17); Line(16, 7, 21, 12); Line(21, 12, 16, 17); Line(14, 4, 10, 20); break;
+            case "search": g.DrawEllipse(p, 3, 3, 13, 13); Line(15, 15, 21, 21); break;
+            case "save": g.DrawPolygon(p, new Point[] { new(6, 3), new(18, 3), new(18, 21), new(12, 17), new(6, 21) }); break;
+            case "plus": Line(12, 5, 12, 19); Line(5, 12, 19, 12); break;
+            case "open": Line(5, 18, 19, 5); Line(9, 5, 19, 5); Line(19, 5, 19, 15); break;
+            case "swap": Line(3, 8, 20, 8); Line(16, 4, 20, 8); Line(4, 16, 21, 16); Line(4, 16, 8, 20); break;
+            case "pen": g.DrawPolygon(p, new Point[] { new(4, 20), new(6, 13), new(15, 4), new(20, 9), new(11, 18) }); Line(13, 6, 18, 11); break;
+            case "more": using (var ink = new SolidBrush(Appearance.Ink(color))) foreach (int x in new[] { 5, 11, 17 }) g.FillEllipse(ink, x, 11, 2.7f, 2.7f); break;
+            case "check": Line(4, 12, 9, 17); Line(9, 17, 20, 6); break;
+        }
+        g.Restore(save);
+    }
+}
+
+internal sealed class ActionButton : Button
+{
+    private static readonly Font ButtonFont = Look.Font(9.25f);
+    private readonly string glyph;
+    internal Color Fill { get; set; } = Color.White;
+    internal Color Ink { get; set; } = Look.Ink;
+    internal Color? Stroke { get; set; } = Look.Edge;
+    internal bool AlignLeft { get; set; }
+    private bool over;
+    internal ActionButton(string text, string glyph = "")
+    {
+        Text = text; this.glyph = glyph; FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0;
+        DoubleBuffered = true; UseVisualStyleBackColor = false; Cursor = Cursors.Hand; UseMnemonic = false;
+        Font = ButtonFont; SetStyle(ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+    }
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent?.BackColor ?? Look.Canvas);
+        var r = ClientRectangle; r.Inflate(-1, -1);
+        var fill = Enabled && over ? ControlPaint.Dark(Fill, .055f) : Fill;
+        var ink = Enabled ? Ink : Color.FromArgb(142, 138, 153);
+        Look.Surface(g, r, this.U(8), fill, Stroke);
+        int icon = glyph.Length == 0 ? 0 : this.U(16), gap = icon > 0 && Text.Length > 0 ? this.U(7) : 0;
+        int tw = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        int left = AlignLeft ? this.U(13) : Math.Max(this.U(3), (Width - icon - gap - tw) / 2);
+        if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), ink);
+        Look.Text(g, Text, Font, ink, new(left + icon + gap, 0, Math.Max(1, Width - left - icon - gap - this.U(3)), Height));
+        if (Focused && ShowFocusCues) { var f = r; f.Inflate(-this.U(3), -this.U(3)); ControlPaint.DrawFocusRectangle(g, f, ink, fill); }
+    }
+}
+
+// The rounded outline moves inside the old client area when the width changes.
+internal class RoundedPanel : Panel
+{
+    internal RoundedPanel()
+    {
+        ResizeRedraw = true;
+        DoubleBuffered = true;
+    }
+}
+
+internal sealed class AccountCard : RoundedPanel
+{
+    internal Slot Account { get; }
+    private readonly bool active, previous;
+    internal ActionButton Primary { get; }
+    private readonly ActionButton more;
+    private static readonly Color[] Colors = [Color.FromArgb(102, 75, 174), Color.FromArgb(34, 113, 135), Color.FromArgb(146, 86, 61), Color.FromArgb(60, 111, 83)];
+    private readonly Font nameFont = Look.Font(11, true), subFont = Look.Font(8.6f), badgeFont = Look.Font(8, true);
+    internal AccountCard(Slot slot, bool active, bool previous, Action primary, Action rename)
+    {
+        this.active = active; this.previous = previous; Account = slot; AccessibleName = slot.Name; BackColor = Color.White;
+        Primary = new ActionButton(active ? "打开 Pen" : "切换账号", active ? "open" : "swap") { Fill = active ? Look.Lilac : Color.White, Ink = Look.Purple, Stroke = active ? null : Look.Edge, AccessibleName = (active ? "打开 Pen" : "切换至 " + slot.Name) };
+        more = new ActionButton("", "more") { AccessibleName = "编辑账号 " + slot.Name, Stroke = null };
+        Primary.Click += (_, _) => primary(); more.Click += (_, _) => rename(); Controls.AddRange([Primary, more]);
+    }
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e); if (Primary == null || more == null) return;
+        int w = this.LogicalWidth(); Primary.Bounds = this.R(w - 111, 88, 95, 31); more.Bounds = this.R(w - 42, 13, 29, 28);
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e); var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Appearance.Fill(Look.Canvas));
+        var rect = ClientRectangle; rect.Inflate(-1, -1);
+        Look.Surface(g, rect, this.U(12), Color.White, active ? Color.FromArgb(170, 149, 218) : Look.Edge);
+        int w = this.LogicalWidth(); var hue = Colors[(uint)Account.Id.GetHashCode() % Colors.Length];
+        var tile = Color.FromArgb(230 + hue.R / 12, 230 + hue.G / 12, 230 + hue.B / 12);
+        Look.Surface(g, this.R(17, 17, 34, 34), this.U(10), tile);
+        string initial = System.Globalization.StringInfo.GetNextTextElement(Account.Name).ToUpperInvariant();
+        Look.Text(g, initial, nameFont, hue, this.R(17, 17, 34, 34), true);
+        string caption = Account.Email ?? "尚未记录登录";
+        string name = Account.Name.Equals(Account.Email, StringComparison.OrdinalIgnoreCase) ? Account.Name.Split('@')[0] : Account.Name;
+        Look.Text(g, name, nameFont, Look.Ink, this.R(60, 13, w - 105, 25));
+        Look.Text(g, caption, subFont, Look.Muted, this.R(60, 38, w - 80, 18));
+        using var edge = new Pen(Appearance.Fill(Color.FromArgb(239, 237, 244))); g.DrawLine(edge, this.U(17), this.U(76), Width - this.U(17), this.U(76));
+        var tone = active ? Look.Green : (previous ? Look.Purple : Look.Muted); int width = active || previous ? 62 : 73;
+        Look.Surface(g, this.R(17, 94, width, 21), this.U(10), active ? Color.FromArgb(229, 245, 237) : (previous ? Look.Lilac : Look.Canvas));
+        Look.Text(g, active ? "使用中" : previous ? "上一个" : Account.Snapshot.HasValue ? "已记录" : "本地配置", badgeFont, tone, this.R(17, 94, width, 21), true);
+    }
+    protected override void Dispose(bool disposing) { if (disposing) { nameFont.Dispose(); subFont.Dispose(); badgeFont.Dispose(); } base.Dispose(disposing); }
+}

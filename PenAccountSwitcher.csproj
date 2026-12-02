@@ -5,10 +5,18 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.0.1</Version>
+    <Authors>Adsryen</Authors>
+    <RepositoryUrl>https://github.com/Adsryen/pendev-account-switcher</RepositoryUrl>
+    <Company>Adsryen</Company>
     <AssemblyTitle>Pen 账号切换器</AssemblyTitle>
     <Description>Local desktop account profiles for pen.dev</Description>
     <AssemblyName>PenAccountSwitcher</AssemblyName>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;verification/**</DefaultItemExcludes>
     <RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+  </ItemGroup>
 </Project>

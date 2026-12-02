@@ -79,10 +79,13 @@ internal static class Fixture
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
                 var components = Descendants(form).ToList();
-                var list = components.OfType<ListView>().Single();
-                Check(list.Items.Count == 2, "UI startup");
-                list.Items[1].Selected = true;
-                components.OfType<Button>().Single(x => x.Text == "切换并启动 Pen").PerformClick();
+                var deck = components.OfType<AccountCard>().ToList();
+                Check(deck.Count == 2, "UI startup");
+                var search = components.OfType<TextBox>().Single();
+                search.Text = "missing";
+                Check(!Descendants(form).OfType<AccountCard>().Any(), "search empty state");
+                search.Text = "B";
+                Descendants(form).OfType<AccountCard>().Single().Primary.PerformClick();
                 Check(launched == 1 && uiStore.Read().Active == uiB.Id && !File.Exists(uiLive), "UI switch");
                 File.WriteAllText(uiLive, B);
                 components.OfType<Button>().Single(x => x.Text == "切回上一个").PerformClick();
@@ -90,6 +93,56 @@ internal static class Fixture
                 form.Close();
             }
             logs.Add("PASS WinForms selection, switch-and-launch and previous-account buttons (fixture launcher)");
+            var historyRoot = temp.CreateSubdirectory("history").FullName;
+            var history = new ProfileStore(historyRoot, () => false);
+            var activeFile = Path.Combine(historyRoot, Modern);
+            Expect<InvalidOperationException>(() => history.RecordCurrent(), "signed-out capture");
+            File.WriteAllText(activeFile, A);
+            var recordedA = history.RecordCurrent();
+            File.WriteAllText(activeFile, B);
+            var recordedB = history.RecordCurrent();
+            Check(recordedA.Id != recordedB.Id && history.Read().Previous == recordedA.Id, "distinct logins");
+            Check(history.RecordCurrent().Id == recordedB.Id && history.Read().Slots.Count == 2, "duplicate history");
+            logs.Add("PASS record A, then record direct login B; deduplicate by email");
+            File.WriteAllText(activeFile, B.Replace("fixture-b", "refreshed-b"));
+            history.Switch(recordedA.Id);
+            Check(File.ReadAllText(activeFile) == A, "recorded A failed");
+            new ProfileStore(historyRoot, () => false).Switch(recordedB.Id);
+            Check(File.ReadAllText(activeFile).Contains("refreshed-b"), "latest B after restart");
+            logs.Add("PASS recorded history survives restart and preserves refreshed login");
+            File.WriteAllText(activeFile, "{broken");
+            Expect<InvalidDataException>(() => history.RecordCurrent(), "invalid capture");
+            Check(history.Read().Slots.Count == 2, "corrupt input damaged catalog");
+            File.WriteAllText(activeFile, A);
+            Expect<IOException>(() => history.Switch(recordedA.Id), "unrecorded change would overwrite history");
+            history.RecordCurrent();
+            File.WriteAllText(activeFile, A.Replace("a@example.invalid", "guest@example.invalid"));
+            int opens = 0;
+            using (var window = new SwitcherForm(history, () => false, () => opens++))
+            {
+                window.Opacity = 0; window.ShowInTaskbar = false; window.Show(); Application.DoEvents();
+                var controls = Descendants(window).ToList();
+                controls.OfType<Button>().Single(b => b.Text == "记录当前账号").PerformClick();
+                var searchBox = controls.OfType<TextBox>().Single();
+                searchBox.Text = "b@example";
+                var match = Descendants(window).OfType<AccountCard>().Single();
+                Check(match.Account.Id == recordedB.Id, "UI email search");
+                match.Primary.PerformClick();
+                Check(opens == 1 && history.Read().Active == recordedB.Id, "history card switch");
+                window.Close();
+            }
+            foreach (string point in new[] { "prepared", "park0", "loading", "restore0" })
+            {
+                var destination = history.Read().Active == recordedA.Id ? recordedB.Id : recordedA.Id;
+                var interrupted = new ProfileStore(historyRoot, () => false, step => { if (step == point) throw new IOException("simulated stop"); });
+                Expect<IOException>(() => interrupted.Switch(destination), "snapshot interruption " + point);
+                new ProfileStore(historyRoot, () => false).Recover();
+                var expected = destination == recordedB.Id ? B.Replace("fixture-b", "refreshed-b") : A;
+                Check(File.ReadAllText(activeFile) == expected && history.Read().Pending == null, "snapshot recovery " + point);
+            }
+            logs.Add("PASS recorded account handoff recovers at four interruption points");
+            logs.Add("PASS login recording button, email search, saved account card switch");
+            logs.Add("PASS malformed session and external login guards preserve history");
             var legacyRoot = temp.CreateSubdirectory("legacy").FullName;
             var legacyStore = new ProfileStore(legacyRoot, () => false);
             File.WriteAllText(Path.Combine(legacyRoot, Legacy), LegacyA);
@@ -104,6 +157,73 @@ internal static class Fixture
             Expect<IOException>(() => store.Recover(), "overwrote conflicting file");
             Check(File.ReadAllText(live) == "conflicting writer" && store.Read().Pending != null, "conflict lost");
             logs.Add("PASS conflicting files preserved for inspection");
+            string? copied = null;
+            var install = temp.CreateSubdirectory("MCP 测试").FullName;
+            var overrideExe = Path.Combine(install, "server with spaces.exe");
+            File.WriteAllText(overrideExe, "fixture");
+            var detected = LocalMcpConfig.Resolve(overrideExe, install, install);
+            using (var info = System.Text.Json.JsonDocument.Parse(detected.Json!))
+            {
+                var entry = info.RootElement;
+                Check(entry.GetProperty("command").GetString() == overrideExe, "override path JSON round trip");
+                Check(entry.GetProperty("args").EnumerateArray().Select(s => s.GetString()).SequenceEqual(
+                    new[] { "--app", "desktop" }), "desktop args");
+            }
+            using (var dialog = new McpConfigDialog(detected, text => copied = text))
+            {
+                dialog.Opacity = 0; dialog.ShowInTaskbar = false; dialog.Show();
+                Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").PerformClick();
+                Check(copied == detected.Json && copied == Descendants(dialog).OfType<TextBox>().Single().Text, "copy differs from preview");
+            }
+            var missing = LocalMcpConfig.Resolve(overrideExe + ".missing", install, install);
+            Check(missing.Json == null && missing.Message.Contains("PEN_MCP_EXE"), "missing override");
+            using (var dialog = new McpConfigDialog(missing, _ => throw new Exception("unexpected copy")))
+            {
+                Check(!Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").Enabled, "missing exe copy enabled");
+            }
+            Check(LocalMcpConfig.Resolve(null, install, install).Json == null, "absent install");
+            var installed = Path.Combine(install, @"Programs\Pen\resources\app.asar.unpacked\out\mcp-server-windows-x64.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
+            File.WriteAllText(installed, "fixture");
+            Check(LocalMcpConfig.Resolve(null, install, install).Json != null, "standard local install");
+            logs.Add("PASS MCP discovery, explicit override, JSON escaping and desktop arguments");
+            logs.Add("PASS MCP copy button matches preview; missing binary disables copy");
+            var keyStore = new ProfileStore(temp.CreateSubdirectory("keys").FullName, () => false);
+            var keyOwner = keyStore.NameSlot("owner");
+            const string sampleKey = "pencil_cli_example_only";
+            keyStore.SetDeveloperKey(keyOwner.Id, sampleKey, "test organization");
+            var edited = keyStore.NameSlot("new alias", keyOwner.Id);
+            Check(edited.KeyLabel == "test organization" && ProfileStore.ReadDeveloperKey(edited) == sampleKey, "key after rename");
+            Check(keyStore.Read().Slots.Single(s => s.Id == Guid.Empty).ProtectedKey == null, "cross-account key");
+            var index = File.ReadAllText(Path.Combine(temp.FullName, "keys", ".pendev-account-switcher", "profiles.json"));
+            Check(!index.Contains(sampleKey), "plaintext key persisted");
+            keyStore.SetDeveloperKey(keyOwner.Id, "pencil_cli_replaced", "updated");
+            Check(ProfileStore.ReadDeveloperKey(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id)) == "pencil_cli_replaced", "key replacement");
+            keyStore.SetDeveloperKey(keyOwner.Id, null, null);
+            Check(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id).ProtectedKey == null, "key removal");
+            logs.Add("PASS per-profile developer key import, DPAPI at rest, rename, replace and remove");
+            var themeFile = Path.Combine(temp.FullName, "appearance.json");
+            Check(Appearance.ReadPreference(themeFile) == ThemeChoice.System, "default theme");
+            foreach (var choice in Enum.GetValues<ThemeChoice>())
+            {
+                Appearance.SavePreference(themeFile, choice);
+                Check(Appearance.ReadPreference(themeFile) == choice, "theme persistence");
+                Check(Appearance.Resolve(choice, true) == (choice != ThemeChoice.Light) &&
+                    Appearance.Resolve(choice, false) == (choice == ThemeChoice.Dark), "system theme mapping");
+            }
+            using (var about = new SettingsDialog())
+            {
+                about.Opacity = 0; about.ShowInTaskbar = false; about.Show(); Application.DoEvents();
+                var children = Descendants(about).ToArray();
+                Check(children.OfType<ComboBox>().Single().Items.Count == 3 && children.Any(c => c.Text.Contains(Updates.Current.ToString())), "settings dialog");
+            }
+            logs.Add("PASS settings, three theme choices, follow-system and persistence");
+            var assets = new[] { new { name = "PenAccountSwitcher-0.10.0-win-x64-portable.zip" }, new { name = "PenAccountSwitcher-0.10.0-win-x64-setup.msi" } };
+            var published = System.Text.Json.JsonSerializer.Serialize(new { tag_name = "v0.10.0", draft = false, prerelease = false, assets });
+            var available = Updates.Parse(published)!;
+            Check(available.Version > new Version(0, 2, 0) && available.Portable!.AbsolutePath.EndsWith(assets[0].name) && available.Installer!.AbsolutePath.EndsWith(assets[1].name), "release asset mapping");
+            Check(Updates.Parse(published.Replace("setup.msi", "source.tar"))!.Installer == null && Updates.Parse(published.Replace("false", "true")) == null, "missing or prerelease update");
+            logs.Add("PASS stable version comparison and official ZIP/MSI download selection");
             logs.Add("RESULT PASS");
             return 0;
         }
