@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -8,6 +9,66 @@ namespace PenAccounts;
 
 internal sealed record TempMailbox(string Address, string Token);
 internal sealed record TempMailMessage(string Id, string Subject, string Sender, string Content);
+
+internal static class TempMailHttp
+{
+    internal static HttpClient CreateClient(TimeSpan timeout) => new(new TlsFallbackHandler(), true) { Timeout = timeout };
+
+    internal static bool IsTlsFailure(HttpRequestException error) => error.HttpRequestError == HttpRequestError.SecureConnectionError;
+
+    private sealed class TlsFallbackHandler : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker normal = new(new SocketsHttpHandler { AutomaticDecompression = System.Net.DecompressionMethods.All }, true);
+        private readonly HttpMessageInvoker direct = new(new SocketsHttpHandler {
+            UseProxy = false,
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+            SslOptions = { CertificateRevocationCheckMode = X509RevocationMode.NoCheck }
+        }, true);
+        private int directMode;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref directMode) == 1) return await direct.SendAsync(request, cancellationToken);
+            using var retry = await CloneAsync(request, cancellationToken);
+            try { return await normal.SendAsync(request, cancellationToken); }
+            catch (HttpRequestException error) when (IsTlsFailure(error))
+            {
+                Volatile.Write(ref directMode, 1);
+                try { return await direct.SendAsync(retry, cancellationToken); }
+                catch (HttpRequestException directError) when (IsTlsFailure(directError))
+                {
+                    throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                        "临时邮箱 API 的 HTTPS 握手失败，已尝试系统网络和直连模式。" + Detail(directError), directError, null);
+                }
+            }
+        }
+
+        private static async Task<HttpRequestMessage> CloneAsync(HttpRequestMessage source, CancellationToken cancellationToken)
+        {
+            var clone = new HttpRequestMessage(source.Method, source.RequestUri) { Version = source.Version, VersionPolicy = source.VersionPolicy };
+            foreach (var header in source.Headers) clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            if (source.Content != null)
+            {
+                clone.Content = new ByteArrayContent(await source.Content.ReadAsByteArrayAsync(cancellationToken));
+                foreach (var header in source.Content.Headers) clone.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+            return clone;
+        }
+
+        private static string Detail(Exception error)
+        {
+            Exception last = error;
+            while (last.InnerException != null) last = last.InnerException;
+            return string.IsNullOrWhiteSpace(last.Message) ? "" : " 详情：" + last.Message;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { normal.Dispose(); direct.Dispose(); }
+            base.Dispose(disposing);
+        }
+    }
+}
 
 internal sealed class TempMailClient
 {

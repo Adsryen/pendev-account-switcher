@@ -95,7 +95,7 @@ internal sealed class RegistrationPage : WorkspacePage
         {
             SetBusy(true, false); stage.Text = "正在检测临时邮箱域名…";
             var config = RegistrationSettings.Normalize(CurrentConfig() with { Domain = null });
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            using var http = TempMailHttp.CreateClient(TimeSpan.FromSeconds(30));
             var found = await new TempMailClient(http, config).LoadDomainsAsync(CancellationToken.None);
             domains.Items.Clear(); domains.Items.AddRange(found.Cast<object>().ToArray());
             if (found.Count > 0 && string.IsNullOrWhiteSpace(domains.Text)) domains.SelectedIndex = 0;
@@ -117,13 +117,14 @@ internal sealed class RegistrationPage : WorkspacePage
             if (accountPassword.Text.Length is < 8 or > 256 || !accountPassword.Text.Any(char.IsUpper) || !accountPassword.Text.Any(char.IsLower) || !accountPassword.Text.Any(char.IsDigit))
                 throw new ArgumentException("账号密码至少 8 个字符，并包含大写字母、小写字母和数字。");
             cancellation = new CancellationTokenSource(); SetBusy(true, true); log.Clear(); currentEmail.Text = "正在创建…";
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
-            var mail = new TempMailClient(http, config);
+            using var mailHttp = TempMailHttp.CreateClient(TimeSpan.FromSeconds(40));
+            using var penHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+            var mail = new TempMailClient(mailHttp, config);
             SetStage("正在创建临时邮箱");
             var mailbox = await mail.CreateMailboxAsync(config.Domain, cancellation.Token);
             currentEmail.Text = mailbox.Address; AppendLog("邮箱已创建：" + mailbox.Address);
 
-            var auth = new PenDeviceAuth(http);
+            var auth = new PenDeviceAuth(penHttp);
             SetStage("正在申请 Pen 设备登录码");
             var device = await auth.StartAsync(cancellation.Token);
             AppendLog("设备码已创建，正在打开 Chrome。");

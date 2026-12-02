@@ -329,6 +329,8 @@ internal static class Fixture
                 Check(domains.SequenceEqual(new[] { "mail.example.invalid", "second.example.invalid" }) && mailbox.Address == "pen123@mail.example.invalid" &&
                     TempMailClient.ExtractVerificationCode(messages.Single().Content) == "482731", "temp mail flow");
             }
+            Check(TempMailHttp.IsTlsFailure(new HttpRequestException(HttpRequestError.SecureConnectionError, "tls", null, null)) &&
+                !TempMailHttp.IsTlsFailure(new HttpRequestException(HttpRequestError.ConnectionError, "connect", null, null)), "temp mail TLS fallback classification");
             logs.Add("PASS Temp mail domain discovery, admin mailbox creation, Bearer inbox and code extraction");
 
             var authHandler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/device-code", StringComparison.Ordinal)
