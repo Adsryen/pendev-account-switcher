@@ -77,12 +77,16 @@ internal static class Fixture
             var windowFile = Path.Combine(temp.FullName, "window.json");
             File.WriteAllText(uiLive, A);
             int launched = 0;
+            int uiUsageCalls = 0;
             using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile,
-                usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5))))
+                usageLoader: (_, _) => { uiUsageCalls++; return Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5)); }))
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
                 var components = Descendants(form).ToList();
+                Check(components.OfType<Button>().Count(x => x.Text == "账号库") == 1 &&
+                    components.OfType<Button>().All(x => x.Text != "已记录账号"), "single account navigation entry");
+                logs.Add("PASS single account library navigation entry");
                 var nav = components.OfType<Button>().Single(x => x.Text == "MCP");
                 nav.PerformClick();
                 var page = Descendants(form).OfType<McpPage>().Single();
@@ -90,7 +94,7 @@ internal static class Fixture
                 var bind = Descendants(page).OfType<ComboBox>().Single();
                 Check(bind.Text == "127.0.0.1", "default binding");
                 bind.SelectedIndex = 1;
-                components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
+                components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
                 Check(!page.Visible, "return to accounts");
                 nav.PerformClick();
                 Check(page.Visible && bind.Text == "0.0.0.0", "page state survives tab switch");
@@ -115,20 +119,34 @@ internal static class Fixture
                 registrationNav.PerformClick();
                 var registration = Descendants(form).OfType<RegistrationPage>().Single();
                 Check(registration.Visible && registrationNav.SelectedTab && form.OwnedForms.Length == 0, "inline registration page");
+                int narrowDomainWidth = 0, wideDomainWidth = 0;
                 foreach (var size in new[] { form.MinimumSize, new Size(1120, 740) })
                 {
                     form.Size = size; Application.DoEvents();
                     Check(!registration.HorizontalScroll.Visible && registration.Right <= form.ClientSize.Width + 1, "registration width after resize");
+                    var domainBox = Descendants(registration).OfType<ProductComboBox>().Single(c => c.AccessibleName == "邮箱域名");
+                    if (size == form.MinimumSize) narrowDomainWidth = domainBox.Width; else wideDomainWidth = domainBox.Width;
                 }
-                Check(Descendants(registration).OfType<Button>().Any(b => b.Text == "开始注册") &&
-                    Descendants(registration).OfType<ProductComboBox>().Any(c => c.AccessibleName == "邮箱域名") &&
-                    Descendants(registration).OfType<ProductTextBox>().Count() >= 6, "registration controls");
-                logs.Add("PASS inline registration page, sidebar state and narrow/wide layouts");
-                components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
+                var domainCombo = Descendants(registration).OfType<ProductComboBox>().Single(c => c.AccessibleName == "邮箱域名");
+                domainCombo.Items.Add("a-very-long-candidate-mail-domain-for-adaptive-list.example.invalid");
+                domainCombo.UpdateDropDownWidth();
+                Check(Descendants(registration).OfType<Button>().Any(b => b.Text == "开始注册"), "registration start control");
+                Check(Descendants(registration).OfType<CheckBox>().Any(c => c.AccessibleName == "随机邮箱后缀"), "random domain control");
+                Check(wideDomainWidth > narrowDomainWidth, $"adaptive domain field width {narrowDomainWidth}->{wideDomainWidth}");
+                Check(domainCombo.DropDownWidth >= domainCombo.Width, $"adaptive domain list width {domainCombo.DropDownWidth}/{domainCombo.Width}");
+                Check(Descendants(registration).OfType<ProductTextBox>().Count() >= 6, "registration text controls");
+                logs.Add("PASS inline registration page, adaptive domain candidates and random suffix option");
+                components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
-                var deck = components.OfType<AccountCard>().ToList();
+                var deck = Descendants(form).OfType<AccountCard>().ToList();
                 Check(deck.Count == 2, "UI startup");
                 Check(deck.All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"), "account card MCP usage");
+                int usageBeforeRefresh = uiUsageCalls;
+                components.OfType<Button>().Single(x => x.Text == "刷新用量").PerformClick();
+                Application.DoEvents();
+                Check(uiUsageCalls >= usageBeforeRefresh + 2 && Descendants(form).OfType<AccountCard>().All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"),
+                    "manual MCP usage refresh");
+                logs.Add("PASS manual MCP usage refresh reloads visible account cards");
                 var search = components.OfType<TextBox>().Single();
                 search.Text = "missing";
                 Check(!Descendants(form).OfType<AccountCard>().Any(), "search empty state");
@@ -199,7 +217,7 @@ internal static class Fixture
                 Check(File.ReadAllText(activeFile) == expected && history.Read().Pending == null, "snapshot recovery " + point);
             }
             logs.Add("PASS recorded account handoff recovers at four interruption points");
-            logs.Add("PASS login recording button, email search, saved account card switch");
+            logs.Add("PASS login recording button, email search and account library switch");
             logs.Add("PASS malformed session and external login guards preserve history");
             var legacyRoot = temp.CreateSubdirectory("legacy").FullName;
             var legacyStore = new ProfileStore(legacyRoot, () => false);
@@ -306,11 +324,12 @@ internal static class Fixture
             Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://0.0.0.0:17834/mcp"), "wildcard copied to client");
             logs.Add("PASS advertised endpoint accepts mapped authority and excludes wildcard URL");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
-            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture");
+            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true);
             RegistrationSettings.Save(registrationConfig, registrationFile);
             var loadedRegistration = RegistrationSettings.Load(registrationFile);
             Check(loadedRegistration.ApiBase == "https://mail.example.invalid" && loadedRegistration.Domain == "mail.example.invalid" &&
-                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture", "registration config round trip");
+                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture" && loadedRegistration.RandomDomain,
+                "registration config round trip");
             Check(!File.ReadAllText(registrationFile).Contains("admin-fixture") && !File.ReadAllText(registrationFile).Contains("site-fixture"), "registration secrets plaintext");
             logs.Add("PASS registration settings normalization and DPAPI secret storage");
 
@@ -381,6 +400,7 @@ internal static class Fixture
             var usageHandler = new StubHandler(request =>
             {
                 usageCalls++;
+                if (usageCalls == 1) throw new HttpRequestException(HttpRequestError.SecureConnectionError, "fixture TLS EOF", null, null);
                 if (request.RequestUri!.AbsolutePath == "/user/workspaces")
                     return Json(HttpStatusCode.OK, "{\"organizations\":[{\"id\":\"org-fixture\",\"isPersonal\":true}]}");
                 return Json(HttpStatusCode.OK, "{\"allowed\":true,\"isMetered\":true,\"limit\":5,\"remaining\":2}");
@@ -390,10 +410,11 @@ internal static class Fixture
             {
                 var usageResult = usageClient.LoadAsync("fixture-session-token", CancellationToken.None).GetAwaiter().GetResult();
                 var unlimited = McpUsageClient.Parse("{\"isMetered\":false,\"used\":8}");
-                Check(usageCalls == 2 && usageResult is { State: McpUsageState.Available, Used: 3, Limit: 5 } &&
+                Check(usageCalls == 3 && McpUsageClient.IsTransient(new HttpRequestException(HttpRequestError.SecureConnectionError, "tls", null, null)) &&
+                    usageResult is { State: McpUsageState.Available, Used: 3, Limit: 5 } &&
                     unlimited is { State: McpUsageState.Unlimited, Used: 8 }, "MCP usage parsing");
             }
-            logs.Add("PASS MCP active-day usage request, remaining fallback and unlimited parsing");
+            logs.Add("PASS MCP active-day usage request, TLS retry, remaining fallback and unlimited parsing");
 
             var importedRoot = temp.CreateSubdirectory("imported").FullName;
             File.WriteAllText(Path.Combine(importedRoot, Modern), A);

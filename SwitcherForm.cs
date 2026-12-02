@@ -18,7 +18,7 @@ internal sealed class SwitcherForm : Form
     private McpPage? mcpPage;
     private SettingsPage? settingsPage;
     private RegistrationPage? registrationPage;
-    private enum View { Accounts, Saved, Mcp, Registration, Settings }
+    private enum View { Accounts, Mcp, Registration, Settings }
     private View view;
     private bool closeAfterStop;
     private readonly Panel deck = new();
@@ -26,11 +26,11 @@ internal sealed class SwitcherForm : Form
     private readonly Label shortcut = LabelOf(8);
     private readonly Label searchHint = LabelOf(9.5f);
     private readonly ProductTextBox search = new() { PlaceholderText = "名称或邮箱", AccessibleName = "搜索账号" };
-    private readonly ActionButton all = new("全部账号", "users"), saved = new("已记录账号", "archive"),
-        record = new("记录当前账号", "save"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
+    private readonly ActionButton all = new("账号库", "users"), record = new("记录当前账号", "save"),
+        refreshUsage = new("刷新用量", "refresh"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
     private Catalog? state;
-    private bool savedOnly, busy;
+    private bool busy, usageRefreshPending;
     private readonly McpUsageClient mcpUsageClient;
     private readonly bool ownsMcpUsageClient;
     private readonly Func<Guid, CancellationToken, Task<McpUsageDisplay>> usageLoader;
@@ -57,12 +57,12 @@ internal sealed class SwitcherForm : Form
         brand.Text = "Pen / 账号库"; brand.ForeColor = Color.White;
         railTitle.Text = "工作区"; railTitle.ForeColor = Color.FromArgb(186, 179, 201);
         currentCaption.Text = "当前配置"; currentCaption.ForeColor = railTitle.ForeColor; current.ForeColor = Color.White;
-        foreach (var button in new[] { all, saved, back }) { button.AlignLeft = true; button.Stroke = null; }
+        foreach (var button in new[] { all, back }) { button.AlignLeft = true; button.Stroke = null; }
         back.Fill = Look.Deep; back.Ink = Color.White;
         record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
-        rail.Controls.AddRange([brand, railTitle, all, saved, mcp, registration, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, record, bar, section, add, cards, feedback, status, repair]);
+        rail.Controls.AddRange([brand, railTitle, all, mcp, registration, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, refreshUsage, record, bar, section, add, cards, feedback, status, repair]);
         shortcut.Text = "Ctrl + F"; shortcut.ForeColor = Look.Muted; shortcut.BackColor = Color.White;
         searchHint.Text = "搜索"; searchHint.ForeColor = Look.Muted; searchHint.BackColor = Color.White;
         shortcut.Click += (_, _) => search.Focus(); searchHint.Click += (_, _) => search.Focus();
@@ -73,16 +73,17 @@ internal sealed class SwitcherForm : Form
         rail.Paint += (_, e) => PaintRail(e.Graphics);
         bar.Paint += (_, e) => { var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; var b = bar.ClientRectangle; b.Inflate(-1, -1); Look.Surface(g, b, bar.U(9), Color.White, search.Focused ? Look.Purple : Look.Edge); Look.Glyph(g, "search", bar.R(14, 11, 18, 18), Look.Muted); };
         all.Click += (_, _) => Navigate(View.Accounts);
-        saved.Click += (_, _) => Navigate(View.Saved);
         settings.Click += (_, _) => Navigate(View.Settings);
         mcp.Click += (_, _) => Navigate(View.Mcp);
         registration.Click += (_, _) => Navigate(View.Registration);
         search.TextChanged += (_,_) => RenderCards();
         search.GotFocus += (_,_) => bar.Invalidate();
         search.LostFocus += (_,_) => bar.Invalidate();
-        add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); back.Click += async (_, _) => await SwitchSelected(state?.Previous);
+        add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); refreshUsage.Click += (_, _) => RefreshAllUsage();
+        back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
-        clock.Tick += (_, _) => { Appearance.Refresh(); UpdateState(); }; Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
+        clock.Tick += (_, _) => { Appearance.Refresh(); QueueUsage(deck.Controls.OfType<AccountCard>().Select(card => card.Account)); UpdateState(); };
+        Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
         FormClosed += (_, _) => { clock.Dispose(); usageCancellation.Cancel(); usageCancellation.Dispose(); if (ownsMcpUsageClient) this.mcpUsageClient.Dispose(); };
         FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
@@ -112,7 +113,7 @@ internal sealed class SwitcherForm : Form
     }
     private void UpdateNavigation()
     {
-        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (registration, view == View.Registration), (settings, view == View.Settings), (all, view == View.Accounts), (saved, view == View.Saved) })
+        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (registration, view == View.Registration), (settings, view == View.Settings), (all, view == View.Accounts) })
         {
             button.SelectedTab = selected;
             button.Fill = selected ? Color.FromArgb(69, 60, 91) : Look.Deep;
@@ -133,16 +134,17 @@ internal sealed class SwitcherForm : Form
         int w = this.LogicalWidth(), h = this.LogicalHeight(), rw = w < 850 ? 168 : 193;
         rail.Bounds = this.R(0, 0, rw, h); main.Bounds = this.R(rw, 0, w - rw, h);
         brand.Text = rw < 180 ? "Pen" : "Pen 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
-        all.Bounds = rail.R(12, 116, rw - 24, 37); saved.Bounds = rail.R(12, 156, rw - 24, 37);
-        mcp.Bounds = rail.R(12, 196, rw - 24, 37);
-        registration.Bounds = rail.R(12, 236, rw - 24, 37);
-        settings.Bounds = rail.R(12, 276, rw - 24, 37);
+        all.Bounds = rail.R(12, 116, rw - 24, 37);
+        mcp.Bounds = rail.R(12, 156, rw - 24, 37);
+        registration.Bounds = rail.R(12, 196, rw - 24, 37);
+        settings.Bounds = rail.R(12, 236, rw - 24, 37);
         if (mcpPage != null) mcpPage.Bounds = main.Bounds;
         if (registrationPage != null) registrationPage.Bounds = main.Bounds;
         if (settingsPage != null) settingsPage.Bounds = main.Bounds;
         currentCaption.Bounds = rail.R(22, h - 125, rw - 40, 19); current.Bounds = rail.R(22, h - 102, rw - 42, 31); back.Bounds = rail.R(10, h - 57, rw - 20, 38);
         int mw = w - rw, pad = 26, inner = mw - pad * 2;
-        title.Bounds = main.R(pad, 18, inner - 144, 46); subtitle.Bounds = main.R(pad, 67, inner, 23);
+        title.Bounds = main.R(pad, 18, inner - 264, 46); subtitle.Bounds = main.R(pad, 67, inner, 23);
+        refreshUsage.Bounds = main.R(mw - pad - 258, 28, 111, 38);
         record.Bounds = main.R(mw - pad - 139, 28, 139, 38);
         bar.Bounds = main.R(pad, 112, inner - 125, 40);
         search.SetBounds(bar.U(83), Math.Max(1, (bar.Height - search.PreferredHeight) / 2), Math.Max(1, bar.Width - bar.U(150)), search.PreferredHeight);
@@ -159,11 +161,11 @@ internal sealed class SwitcherForm : Form
         if (next == View.Mcp && mcpPage == null) mcpPage = Mount(new McpPage(LocalMcpConfig.Detect, Clipboard.SetText));
         if (next == View.Registration && registrationPage == null) registrationPage = Mount(new RegistrationPage(store, running, Reload));
         if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage());
-        main.Visible = next is View.Accounts or View.Saved;
+        main.Visible = next == View.Accounts;
         if (mcpPage != null) mcpPage.Visible = next == View.Mcp;
         if (registrationPage != null) registrationPage.Visible = next == View.Registration;
         if (settingsPage != null) settingsPage.Visible = next == View.Settings;
-        if (main.Visible) { savedOnly = next == View.Saved; RenderCards(); }
+        if (main.Visible) RenderCards();
         UpdateNavigation();
     }
     private T Mount<T>(T page) where T : WorkspacePage
@@ -176,9 +178,9 @@ internal sealed class SwitcherForm : Form
         int contentWidth = cards.LogicalWidth() - 2;
         if (contentWidth < 1 || cards.Height < 1) return;
         bool empty = deck.Controls.Count == 0 || deck.Controls[0] is not AccountCard;
-        int itemHeight = savedOnly ? 104 : 148, gap = savedOnly ? 10 : 15;
+        const int itemHeight = 148, gap = 15;
         int HeightFor(int columns) => empty ? 115 : (deck.Controls.Count + columns - 1) / columns * (itemHeight + gap) - gap;
-        int ColumnCount() => !savedOnly && contentWidth >= 515 ? 2 : 1;
+        int ColumnCount() => contentWidth >= 515 ? 2 : 1;
         int columns = ColumnCount();
         bool overflow = HeightFor(columns) > cards.LogicalHeight();
         if (overflow) contentWidth -= 16;
@@ -213,23 +215,23 @@ internal sealed class SwitcherForm : Form
         try
         {
             while (deck.Controls.Count > 0) deck.Controls[0].Dispose();
-            title.Text = savedOnly ? "已记录账号" : "账号库";
-            subtitle.Text = savedOnly ? "选择已保存的登录会话，快速切回之前的账号。" : "记录当前登录，或选择一个配置打开 Pen。";
+            title.Text = "账号库";
+            subtitle.Text = "管理本地配置与已保存会话，并查看每个账号的 MCP 用量。";
             UpdateNavigation();
             if (state == null) return;
             current.Text = state.Pending != null ? "等待恢复" : state.Slots.First(s => s.Id == state.Active).Name;
             string query = search.Text.Trim();
-            var found = state.Slots.Where(s => (!savedOnly || s.Snapshot.HasValue) &&
-                (s.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) || (s.Email?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)))
+            var found = state.Slots.Where(s => s.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                (s.Email?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
                 .OrderByDescending(s => s.Id == state.Active).ThenByDescending(s => s.Id == state.Previous).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-            section.Text = (query.Length > 0 ? "搜索结果" : savedOnly ? "登录记录" : "全部账号") + "  ·  " + found.Count;
+            section.Text = (query.Length > 0 ? "搜索结果" : "账号") + "  ·  " + found.Count;
             foreach (var slot in found)
             {
                 bool active = slot.Id == state.Active;
                 var initialUsage = usage.TryGetValue(slot.Id, out var knownUsage) ? knownUsage :
                     (slot.Email != null || slot.Snapshot.HasValue || active ? McpUsageDisplay.Loading : McpUsageDisplay.Unavailable);
                 var card = new AccountCard(slot, active, slot.Id == state.Previous,
-                    async () => { if (active) { try { launch(); } catch (Exception e) { ShowFailure(e); } } else await SwitchSelected(slot.Id); }, () => EditName(slot), savedOnly);
+                    async () => { if (active) { try { launch(); } catch (Exception e) { ShowFailure(e); } } else await SwitchSelected(slot.Id); }, () => EditName(slot), false);
                 card.SetUsage(initialUsage);
                 card.MouseWheel += ScrollCards;
                 foreach (Control action in card.Controls) action.Enter += (_,_) => RevealCard(card);
@@ -248,11 +250,32 @@ internal sealed class SwitcherForm : Form
         var now = DateTimeOffset.UtcNow;
         foreach (var slot in slots)
         {
-            if (usageLoading.Contains(slot.Id) || usageUpdated.TryGetValue(slot.Id, out var updated) && now - updated < TimeSpan.FromMinutes(5)) continue;
+            TimeSpan lifetime = usage.TryGetValue(slot.Id, out var current) ? current.State switch
+            {
+                McpUsageState.Failed => TimeSpan.FromSeconds(15),
+                McpUsageState.Unavailable => TimeSpan.FromMinutes(1),
+                _ => TimeSpan.FromMinutes(5)
+            } : TimeSpan.Zero;
+            if (usageLoading.Contains(slot.Id) || usageUpdated.TryGetValue(slot.Id, out var updated) && now - updated < lifetime) continue;
             usageLoading.Add(slot.Id);
             usage[slot.Id] = McpUsageDisplay.Loading;
+            deck.Controls.OfType<AccountCard>().FirstOrDefault(card => card.Account.Id == slot.Id)?.SetUsage(McpUsageDisplay.Loading);
             _ = RefreshUsageAsync(slot.Id, usageRevision);
         }
+        if (usageRefreshPending && usageLoading.Count == 0) usageRefreshPending = false;
+        UpdateState();
+    }
+
+    private void RefreshAllUsage()
+    {
+        if (state == null || busy || usageRefreshPending) return;
+        usageRefreshPending = true;
+        usageRevision++;
+        usage.Clear(); usageUpdated.Clear(); usageLoading.Clear();
+        var visible = deck.Controls.OfType<AccountCard>().Select(card => card.Account).ToList();
+        foreach (var card in deck.Controls.OfType<AccountCard>()) card.SetUsage(McpUsageDisplay.Loading);
+        feedback.ForeColor = Look.Muted; feedback.Text = "正在重新读取 MCP 用量…";
+        QueueUsage(visible);
     }
 
     private async Task RefreshUsageAsync(Guid account, int revision)
@@ -266,6 +289,14 @@ internal sealed class SwitcherForm : Form
         {
             usageLoading.Remove(account); usage[account] = result; usageUpdated[account] = DateTimeOffset.UtcNow;
             deck.Controls.OfType<AccountCard>().FirstOrDefault(card => card.Account.Id == account)?.SetUsage(result);
+            if (usageRefreshPending && usageLoading.Count == 0)
+            {
+                usageRefreshPending = false;
+                bool failed = usage.Values.Any(value => value.State == McpUsageState.Failed);
+                feedback.ForeColor = failed ? Appearance.Ink(Color.Firebrick) : Appearance.Ink(Look.Green);
+                feedback.Text = failed ? "MCP 用量刷新完成，部分账号仍读取失败。" : "MCP 用量已刷新。";
+            }
+            UpdateState();
         }
         if (InvokeRequired) BeginInvoke(Apply); else Apply();
     }
@@ -279,7 +310,7 @@ internal sealed class SwitcherForm : Form
     {
         try
         {
-            state = store.Read(); usageRevision++; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); RenderCards();
+            state = store.Read(); usageRevision++; usageRefreshPending = false; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); RenderCards();
         }
         catch (Exception e) { state = null; current.Text = "读取失败"; RenderCards(); ShowFailure(e); }
         UpdateState();
@@ -287,14 +318,14 @@ internal sealed class SwitcherForm : Form
     private void UpdateState()
     {
         bool ready = state != null && state.Pending == null && !busy;
-        cards.Enabled = ready; record.Enabled = ready; add.Enabled = ready; back.Enabled = ready && state?.Previous != null;
+        cards.Enabled = ready; record.Enabled = ready; refreshUsage.Enabled = ready && !usageRefreshPending; add.Enabled = ready; back.Enabled = ready && state?.Previous != null;
         repair.Visible = state?.Pending != null; add.Visible = !repair.Visible; repair.Enabled = !busy;
         if (!busy) status.Text = running() ? "●  Pen 正在运行" : "○  Pen 已关闭";
     }
     private void ShowFailure(Exception e) { feedback.ForeColor = Appearance.Ink(Color.Firebrick); feedback.Text = e.Message; }
     private void Record()
     {
-        try { store.RecordCurrent(); search.Clear(); Navigate(View.Saved); Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = "已保存当前账号的登录会话。"; }
+        try { store.RecordCurrent(); search.Clear(); Navigate(View.Accounts); Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = "已保存当前账号的登录会话。"; }
         catch (Exception e) { ShowFailure(e); }
     }
     private void EditName(Slot? slot)

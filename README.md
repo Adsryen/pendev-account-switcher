@@ -3,16 +3,16 @@
 从 GitHub Releases 下载 Windows x64 便携 ZIP 并解压，双击 `PenAccountSwitcher.exe`，也可以使用 MSI 安装到开始菜单。本机已有的 Pen 登录状态归入「本机默认」，可选中该配置并重命名。官方发布包内置 .NET 运行时。
 
 1. 在 Pen 里登录一个账号，回到切换器点「记录当前账号」。登录第二个账号后再记录一次。相同邮箱会更新原有记录。
-2. 点「已记录账号」，按名称或邮箱搜索，在卡片上点「切换账号」。需要关闭 Pen 时先保存设计稿。「切回上一个」位于侧栏底部。
+2. 在「账号库」按名称或邮箱搜索，在卡片上点「切换账号」。需要关闭 Pen 时先保存设计稿。「切回上一个」位于侧栏底部。
 3. 也可以先「新建配置」并切入空配置，然后在 Pen 登录。卡片右上角的「…」可编辑别名和管理开发者密钥。会话过期后，在 Pen 重新登录并记录即可。
 
-账号卡片会使用各自保存的 Pen 会话读取本周期 MCP 活跃日用量，并显示已用天数、套餐上限和进度条。结果缓存 5 分钟；重新记录或切换账号后会立即刷新。无限量套餐会显示累计活跃日和「无限制」。
+账号卡片会使用各自保存的 Pen 会话读取本周期 MCP 活跃日用量，并显示已用天数、套餐上限和进度条。成功结果缓存 5 分钟，瞬时网络错误会自动重试，读取失败会在 15 秒后再次刷新；也可点击页面顶部的「刷新用量」立即重查当前账号卡片。无限量套餐会显示累计活跃日和「无限制」。
 
 侧栏的「MCP」页面中的「本机配置」会按本机安装位置生成包含 `name`、`transport`、`command`、`args` 和 `env` 的 JSON。点击「复制配置」即可粘贴到使用该格式的客户端。使用 `--app desktop` 连接本机 Pen。自定义安装时可将 `PEN_MCP_EXE` 设为 MCP 程序的绝对路径，重新打开切换器后生效。
 
 ## Chrome 自动注册与临时邮箱
 
-侧栏「自动注册」页面支持兼容 [cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email) 的 Temp 临时邮箱服务。填写部署地址后检测域名，可选填管理员密钥 `x-admin-auth` 与私有站点密码 `x-custom-auth`。程序优先使用 `/admin/new_address` 创建邮箱，并兼容 `/api/new_address`、`/api/parsed_mails`、`/api/mails`。密钥和站点密码保存在 `%LOCALAPPDATA%\PenAccountSwitcher\registration.json`，由 Windows DPAPI 按当前用户加密。
+侧栏「自动注册」页面支持兼容 [cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email) 的 Temp 临时邮箱服务。填写部署地址后检测邮箱后缀候选，候选框与展开列表会随页面和内容宽度调整；勾选“每次注册随机使用一个邮箱后缀”后会在服务返回的候选中随机选择。可选填管理员密钥 `x-admin-auth` 与私有站点密码 `x-custom-auth`。程序优先使用 `/admin/new_address` 创建邮箱，并兼容 `/api/new_address`、`/api/parsed_mails`、`/api/mails`。配置保存在 `%LOCALAPPDATA%\PenAccountSwitcher\registration.json`，密钥和站点密码由 Windows DPAPI 按当前用户加密。
 
 点击「开始注册」会创建一个临时邮箱，申请 pen.dev 设备登录码，并打开带独立临时用户目录的本机 Chrome。程序自动填写邮箱，只读取本次请求后的最新六位验证码；页面提示验证码失效时会自动重新获取并等待下一封邮件，最多尝试三次。新账号会继续填写显示名称、生成符合规则的强密码并完成资料创建。Chrome 窗口保持可见，可随时接管页面。设备登录完成后，程序会将会话和登录密码加入账号库；Pen 已关闭时会同时写入 `%USERPROFILE%\.pencil\session-desktop.json`，Pen 正在运行时会保留当前会话并将新账号保存为待切换记录。每次只运行一个注册流程，点击「取消」会停止邮箱轮询和本次 Chrome 自动化。
 

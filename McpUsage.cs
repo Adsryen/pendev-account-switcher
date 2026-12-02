@@ -30,27 +30,30 @@ internal sealed class McpUsageClient : IDisposable
 
     internal async Task<McpUsageDisplay> LoadAsync(string token, CancellationToken cancellationToken)
     {
-        string? organizationId = await LoadPersonalOrganizationAsync(token, cancellationToken);
-        using var request = CreateRequest(HttpMethod.Post, "public/usage-status", token);
-        request.Content = new StringContent(JsonSerializer.Serialize(new
+        string? organizationId = await LoadPersonalOrganizationAsync(token, cancellationToken).ConfigureAwait(false);
+        string body = JsonSerializer.Serialize(new
         {
             organizationId,
             featureKey = "mcp_usage_days",
             timeZone = LocalTimeZone()
-        }), Encoding.UTF8, "application/json");
-        using var response = await http.SendAsync(request, cancellationToken);
+        });
+        using var response = await SendAsync(() =>
+        {
+            var request = CreateRequest(HttpMethod.Post, "public/usage-status", token);
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            return request;
+        }, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) return McpUsageDisplay.Unavailable;
         if (!response.IsSuccessStatusCode) return McpUsageDisplay.Failed("HTTP " + (int)response.StatusCode);
-        return Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        return Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
     }
 
     private async Task<string?> LoadPersonalOrganizationAsync(string token, CancellationToken cancellationToken)
     {
-        using var request = CreateRequest(HttpMethod.Get, "user/workspaces", token);
-        using var response = await http.SendAsync(request, cancellationToken);
+        using var response = await SendAsync(() => CreateRequest(HttpMethod.Get, "user/workspaces", token), cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) return null;
         if (!response.IsSuccessStatusCode) return null;
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
         if (!json.RootElement.TryGetProperty("organizations", out var organizations) || organizations.ValueKind != JsonValueKind.Array) return null;
         string? first = null;
         foreach (var organization in organizations.EnumerateArray())
@@ -61,6 +64,37 @@ internal sealed class McpUsageClient : IDisposable
         }
         return first;
     }
+
+    private async Task<HttpResponseMessage> SendAsync(Func<HttpRequestMessage> createRequest, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            using var request = createRequest();
+            try
+            {
+                var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (attempt < 2 && IsTransient(response.StatusCode))
+                {
+                    response.Dispose();
+                    await Task.Delay(RetryDelay(attempt), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                return response;
+            }
+            catch (HttpRequestException error) when (attempt < 2 && IsTransient(error))
+            {
+                await Task.Delay(RetryDelay(attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    internal static bool IsTransient(HttpRequestException error) => error.HttpRequestError is
+        HttpRequestError.SecureConnectionError or HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError;
+
+    private static bool IsTransient(HttpStatusCode status) => status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or
+        HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+
+    private static TimeSpan RetryDelay(int attempt) => TimeSpan.FromMilliseconds(250 * (attempt + 1));
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path, string token)
     {

@@ -4,7 +4,7 @@ namespace PenAccounts;
 
 internal class WorkspacePage : UserControl
 {
-    private readonly TableLayoutPanel stack = new() { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(26, 22, 26, 14) };
+    private readonly TableLayoutPanel stack = new() { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowOnly, Padding = new Padding(26, 22, 26, 14) };
     private readonly SlimScrollBar scroll = new() { Visible = false };
     private bool arranging;
     protected WorkspacePage(string title, string description)

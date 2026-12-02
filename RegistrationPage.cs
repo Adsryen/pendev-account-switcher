@@ -12,7 +12,9 @@ internal sealed class RegistrationPage : WorkspacePage
         displayName = Field("注册显示名称"), accountPassword = Field("注册账号密码", true), log = new() {
             Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None, Height = 116, Dock = DockStyle.Top,
             BorderStyle = BorderStyle.None, BackColor = Look.Code, ForeColor = Look.Ink, Font = Look.Font(8.75f), AccessibleName = "注册日志" };
-    private readonly ProductComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 230, AccessibleName = "邮箱域名" };
+    private readonly ProductComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Dock = DockStyle.Top, AccessibleName = "邮箱域名" };
+    private readonly CheckBox randomDomain = new() {
+        AutoSize = true, Text = "每次注册随机使用一个邮箱后缀", AccessibleName = "随机邮箱后缀", Margin = new Padding(0, 2, 0, 0) };
     private readonly Label mailHint = Caption("填写兼容 cloudflare_temp_email 的部署地址，密钥会由 Windows 当前用户加密保存。"),
         stage = Caption("尚未开始", 10, true), result = Caption("完成后将会话和登录密码加入账号库；Pen 已关闭时会直接成为当前会话。"),
         chromeHint = Caption("使用本机 Chrome 与独立临时配置。浏览器窗口保持可见，可随时接管页面。"),
@@ -36,7 +38,8 @@ internal sealed class RegistrationPage : WorkspacePage
         var admin = Labeled("管理员密钥", adminKey); var site = Labeled("站点密码", sitePassword);
         admin.Margin = new Padding(0, 0, 8, 0); site.Margin = Padding.Empty; secrets.Controls.Add(admin, 0, 0); secrets.Controls.Add(site, 1, 0);
         Append(mail, secrets, 8);
-        Append(mail, Labeled("邮箱域名", domains), 8);
+        Append(mail, Labeled("邮箱后缀候选", domains), 5);
+        Append(mail, randomDomain, 8);
         Append(mail, Row(refresh, save), 4);
 
         var browser = Section("Chrome 注册", "register", "单次");
@@ -75,12 +78,13 @@ internal sealed class RegistrationPage : WorkspacePage
         {
             var config = RegistrationSettings.Load();
             apiBase.Text = config.ApiBase; adminKey.Text = config.AdminKey ?? ""; sitePassword.Text = config.SitePassword ?? "";
-            if (config.Domain != null) domains.Text = config.Domain;
+            if (config.Domain != null) { domains.Items.Add(config.Domain); domains.Text = config.Domain; }
+            randomDomain.Checked = config.RandomDomain;
         }
         catch (Exception e) { AppendLog("配置读取失败：" + e.Message); }
     }
 
-    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text);
+    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text, randomDomain.Checked);
     private RegistrationConfig SaveSettings(bool showStatus)
     {
         var config = RegistrationSettings.Normalize(CurrentConfig());
@@ -97,7 +101,7 @@ internal sealed class RegistrationPage : WorkspacePage
             var config = RegistrationSettings.Normalize(CurrentConfig() with { Domain = null });
             using var http = TempMailHttp.CreateClient(TimeSpan.FromSeconds(30));
             var found = await new TempMailClient(http, config).LoadDomainsAsync(CancellationToken.None);
-            domains.Items.Clear(); domains.Items.AddRange(found.Cast<object>().ToArray());
+            ReplaceDomains(found, domains.Text);
             if (found.Count > 0 && string.IsNullOrWhiteSpace(domains.Text)) domains.SelectedIndex = 0;
             stage.Text = found.Count > 0 ? $"检测到 {found.Count} 个可用域名" : "接口没有返回可用域名";
             AppendLog(stage.Text);
@@ -114,7 +118,7 @@ internal sealed class RegistrationPage : WorkspacePage
             var config = SaveSettings(false);
             string registrationName = displayName.Text.Trim();
             string registrationPassword = accountPassword.Text;
-            if (string.IsNullOrWhiteSpace(config.Domain)) throw new ArgumentException("请选择或填写邮箱域名。");
+            if (!config.RandomDomain && string.IsNullOrWhiteSpace(config.Domain)) throw new ArgumentException("请选择或填写邮箱域名。");
             if (registrationName.Length is < 1 or > 50) throw new ArgumentException("显示名称需要 1 至 50 个字符。");
             if (registrationPassword.Length is < 8 or > 256 || !registrationPassword.Any(char.IsUpper) || !registrationPassword.Any(char.IsLower) || !registrationPassword.Any(char.IsDigit))
                 throw new ArgumentException("账号密码至少 8 个字符，并包含大写字母、小写字母和数字。");
@@ -122,8 +126,19 @@ internal sealed class RegistrationPage : WorkspacePage
             using var mailHttp = TempMailHttp.CreateClient(TimeSpan.FromSeconds(40));
             using var penHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
             var mail = new TempMailClient(mailHttp, config);
+            if (config.RandomDomain)
+            {
+                SetStage("正在获取邮箱后缀候选");
+                var found = await mail.LoadDomainsAsync(cancellation.Token);
+                var candidates = found.Count > 0 ? found : DomainCandidates(config.Domain);
+                if (candidates.Count == 0) throw new InvalidOperationException("临时邮箱服务没有返回可用的邮箱后缀。");
+                string selected = candidates[RandomNumberGenerator.GetInt32(candidates.Count)];
+                ReplaceDomains(candidates, selected);
+                config = config with { Domain = selected };
+                AppendLog($"本次随机使用邮箱后缀：{selected}");
+            }
             SetStage("正在创建临时邮箱");
-            var mailbox = await mail.CreateMailboxAsync(config.Domain, cancellation.Token);
+            var mailbox = await mail.CreateMailboxAsync(config.Domain!, cancellation.Token);
             currentEmail.Text = mailbox.Address; AppendLog("邮箱已创建：" + mailbox.Address);
 
             var auth = new PenDeviceAuth(penHttp);
@@ -170,7 +185,7 @@ internal sealed class RegistrationPage : WorkspacePage
             SetStage("正在保存 Pen 会话与账号记录");
             bool keptCurrent = penRunning();
             var slot = store.ImportSession(session.Email, session.SessionToken, needsProfile ? registrationPassword : null);
-            currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，可在“已记录账号”中快速切换。";
+            currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，可在账号库中快速切换。";
             AppendLog(keptCurrent ? "注册完成，新账号已归档；当前运行中的 Pen 会话保持不变。" : "注册完成，会话已写入并归档。");
             stage.Text = "注册完成"; completed(); PrepareNextCredentials();
         }
@@ -195,7 +210,7 @@ internal sealed class RegistrationPage : WorkspacePage
     private void SetBusy(bool value, bool registration)
     {
         refresh.Enabled = !value; save.Enabled = !value; start.Enabled = !value; cancel.Enabled = value && registration;
-        apiBase.Enabled = !value; adminKey.Enabled = !value; sitePassword.Enabled = !value; domains.Enabled = !value;
+        apiBase.Enabled = !value; adminKey.Enabled = !value; sitePassword.Enabled = !value; domains.Enabled = !value; randomDomain.Enabled = !value;
         displayName.Enabled = !value; accountPassword.Enabled = !value; generatePassword.Enabled = !value;
         copyPassword.Enabled = accountPassword.TextLength > 0; showPassword.Enabled = accountPassword.TextLength > 0;
     }
@@ -217,6 +232,28 @@ internal sealed class RegistrationPage : WorkspacePage
     }
 
     internal static string GenerateDisplayName() => "Pen User " + Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
+
+    private IReadOnlyList<string> DomainCandidates(string? selected = null)
+    {
+        var values = domains.Items.Cast<object>().Select(item => domains.GetItemText(item))
+            .Append(selected ?? domains.Text).Select(value => (value ?? "").Trim().TrimStart('@').Trim('.'))
+            .Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return values;
+    }
+
+    private void ReplaceDomains(IEnumerable<string> values, string? selected)
+    {
+        var candidates = values.Select(value => value.Trim().TrimStart('@').Trim('.'))
+            .Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        domains.BeginUpdate();
+        try
+        {
+            domains.Items.Clear(); domains.Items.AddRange(candidates.Cast<object>().ToArray());
+            domains.Text = selected ?? "";
+        }
+        finally { domains.EndUpdate(); }
+        domains.UpdateDropDownWidth();
+    }
     private void PrepareNextCredentials()
     {
         displayName.Text = GenerateDisplayName();

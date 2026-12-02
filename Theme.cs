@@ -210,6 +210,21 @@ internal sealed class ProductComboBox : ComboBox
         ForeColor = Look.Ink;
     }
 
+    internal void UpdateDropDownWidth()
+    {
+        int widest = Width;
+        using var graphics = CreateGraphics();
+        foreach (var item in Items.Cast<object>())
+            widest = Math.Max(widest, (int)Math.Ceiling(graphics.MeasureString(GetItemText(item), Font).Width) + this.U(34));
+        DropDownWidth = Math.Min(Math.Max(Width, widest), Screen.FromControl(this).WorkingArea.Width);
+    }
+
+    protected override void OnDropDown(EventArgs e)
+    {
+        UpdateDropDownWidth();
+        base.OnDropDown(e);
+    }
+
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         if (e.Index < 0) return;
@@ -326,7 +341,13 @@ internal sealed class AccountCard : RoundedPanel
         Primary.Bounds = compact ? this.R(w - 144, 60, 95, 31) : this.R(w - 111, 111, 95, 31);
         more.Bounds = this.R(w - 42, compact ? 22 : 13, 29, 28);
     }
-    internal void SetUsage(McpUsageDisplay value) { usage = value; AccessibleDescription = UsageText(value); Invalidate(); }
+    internal void SetUsage(McpUsageDisplay value)
+    {
+        usage = value;
+        string text = UsageText(value), detail = value.Detail == null ? text : text + "：" + value.Detail;
+        AccessibleDescription = detail;
+        Invalidate();
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e); var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Appearance.Fill(Look.Canvas));
