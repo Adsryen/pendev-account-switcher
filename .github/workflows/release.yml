@@ -14,7 +14,7 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build portable ZIP and Windows Installer
         shell: pwsh
-        run: ./packaging/build-release.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory "$env:RUNNER_TEMP/release-assets"
+        run: ./packaging/build-release.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory "$env:RUNNER_TEMP/release-assets" -CreatePortableZip
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

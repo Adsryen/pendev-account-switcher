@@ -47,4 +47,4 @@ git push origin v0.0.2
 
 CI 将标签写入程序版本，在 Windows x64 上构建自包含程序并运行自测。通过后会发布便携 ZIP、MSI 和 `SHA256SUMS.txt`。每次正式发布使用一个新的三段式标签。MSI 支持升级安装。
 
-在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.2` 会清理 `dist` 并在其根目录生成最新的 ZIP、MSI 和 `SHA256SUMS.txt`。
+在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.2` 会清理 `dist`，生成可直接运行的 `dist/portable/PenAccountSwitcher.exe`、MSI 和 `SHA256SUMS.txt`。GitHub Actions 使用 `-CreatePortableZip`，正式 Release 继续发布便携 ZIP、MSI 和校验文件。

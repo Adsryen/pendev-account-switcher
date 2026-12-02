@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Tag, [string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$Tag, [string]$OutputDirectory, [switch]$CreatePortableZip)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if ($Tag -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw "Expected a stable version tag such as v0.0.1, got $Tag" }
@@ -12,11 +12,22 @@ $destinationRoot = [IO.Path]::GetPathRoot($destination)
 if ($destination.TrimEnd('\') -eq $destinationRoot.TrimEnd('\') -or $destination.TrimEnd('\') -eq [IO.Path]::GetFullPath($root).TrimEnd('\')) {
     throw "Refusing to clear unsafe output directory $destination"
 }
+function Remove-OutputEntry([string]$path) {
+    for ($attempt = 1; $attempt -le 20; $attempt++) {
+        try {
+            if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path, $true) }
+            elseif ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+            return
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($attempt -eq 20) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($destination)) {
     $resolvedEntry = [IO.Path]::GetFullPath($entry)
     if (!$resolvedEntry.StartsWith($destination.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Output entry escaped destination: $resolvedEntry" }
-    if ([IO.Directory]::Exists($resolvedEntry)) { [IO.Directory]::Delete($resolvedEntry, $true) }
-    else { [IO.File]::Delete($resolvedEntry) }
+    Remove-OutputEntry $resolvedEntry
 }
 $work = [IO.Directory]::CreateTempSubdirectory('pen-package-').FullName
 $publish = Join-Path $work 'app'
@@ -35,15 +46,26 @@ try {
     $report = Join-Path $work 'self-test.txt'
     $process = Start-Process -FilePath $exe -ArgumentList "--self-test `"$report`"" -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Tail 1) -ne 'RESULT PASS') { throw "Release self-test failed. See $report" }
-    $zip = Join-Path $work "$stem-portable.zip"
-    Compress-Archive -LiteralPath $exe -DestinationPath $zip -CompressionLevel Optimal
     $msi = Join-Path $work "$stem-setup.msi"
     dotnet tool run wix -- build packaging/Installer.wxs -arch x64 -d "Version=$version" -d "PublishDir=$publish" -intermediateFolder (Join-Path $work 'wix') -pdbtype none -o $msi
     Confirm-Exit 'MSI build'
     $sums = Join-Path $work SHA256SUMS.txt
-    @($zip, $msi) | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($_) } | Set-Content -Encoding ascii $sums
-    Copy-Item -LiteralPath $zip,$msi,$sums -Destination $destination
-    Write-Output "Replaced local artifacts with $version in $destination"
+    if ($CreatePortableZip) {
+        $zip = Join-Path $work "$stem-portable.zip"
+        Compress-Archive -LiteralPath $exe -DestinationPath $zip -CompressionLevel Optimal
+        @($zip, $msi) | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($_) } | Set-Content -Encoding ascii $sums
+        Copy-Item -LiteralPath $zip,$msi,$sums -Destination $destination
+        Write-Output "Created release ZIP, MSI and checksums for $version in $destination"
+    } else {
+        $portable = [IO.Directory]::CreateDirectory((Join-Path $destination 'portable')).FullName
+        Copy-Item -LiteralPath $exe -Destination $portable
+        @(
+            '{0}  portable/PenAccountSwitcher.exe' -f (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($msi)
+        ) | Set-Content -Encoding ascii $sums
+        Copy-Item -LiteralPath $msi,$sums -Destination $destination
+        Write-Output "Created runnable portable directory, MSI and checksums for $version in $destination"
+    }
 } finally {
     Pop-Location
     $basePath = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
