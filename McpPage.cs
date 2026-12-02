@@ -8,11 +8,11 @@ internal sealed class McpPage : WorkspacePage
 {
     private readonly Func<LocalMcpConfig> detect;
     private readonly Action<string> copy;
-    private readonly TextBox preview = new() { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = new Font("Consolas", 9f), TabStop = true, AccessibleName = "本机配置 JSON" };
+    private readonly ProductTextBox preview = new() { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.None, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = new Font("Consolas", 9f), TabStop = true, AccessibleName = "本机配置 JSON" };
     private readonly Label source = Caption(), status = Caption(), help = Caption();
-    private readonly ComboBox listen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 126, AccessibleName = "监听地址" };
+    private readonly ProductComboBox listen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 126, AccessibleName = "监听地址" };
     private readonly NumericUpDown port = new() { Minimum = 1024, Maximum = 65535, Value = 17834, Width = 80, AccessibleName = "监听端口" };
-    private readonly TextBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
+    private readonly ProductTextBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
     private readonly ActionButton local = Action("复制配置", "copy", 108, true), toggle = Action("启动代理", "plug", 110, true), remote = Action("复制远程配置", "copy", 146);
     private McpBridge? service;
     private Task change = Task.CompletedTask;
@@ -43,8 +43,9 @@ internal sealed class McpPage : WorkspacePage
         for (int i = 0; i < inputs.Length; i++) {
             var field = inputs[i];
             fields.Controls.Add(Caption(field.AccessibleName!), i, 0);
-            field.Margin = new Padding(0, 4, i == 2 ? 0 : 10, 0);
-            fields.Controls.Add(field, i, 1);
+            var visual = field is TextBoxBase ? new InputFrame(field) { Dock = DockStyle.Fill } : field;
+            visual.Margin = new Padding(0, 4, i == 2 ? 0 : 10, 0);
+            fields.Controls.Add(visual, i, 1);
         }
         Append(proxy, fields, 7); Append(proxy, help, 7); Append(proxy, Row(toggle, remote)); Append(proxy, status);
         local.Click += (_, _) => Copy(preview.Text, source, "已复制本机配置。");

@@ -22,10 +22,10 @@ internal sealed class SwitcherForm : Form
     private View view;
     private bool closeAfterStop;
     private readonly Panel deck = new();
-    private readonly VScrollBar scroll = new() { Visible = false };
+    private readonly SlimScrollBar scroll = new() { Visible = false };
     private readonly Label shortcut = LabelOf(8);
     private readonly Label searchHint = LabelOf(9.5f);
-    private readonly TextBox search = new() { BorderStyle = BorderStyle.None, PlaceholderText = "名称或邮箱", AccessibleName = "搜索账号" };
+    private readonly ProductTextBox search = new() { PlaceholderText = "名称或邮箱", AccessibleName = "搜索账号" };
     private readonly ActionButton all = new("全部账号", "users"), saved = new("已记录账号", "archive"),
         record = new("记录当前账号", "save"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
@@ -33,11 +33,15 @@ internal sealed class SwitcherForm : Form
     private bool savedOnly, busy;
     private static Label LabelOf(float size, bool bold = false) => new() { Font = Look.Font(size, bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Look.Ink };
 
-    public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null)
+    private readonly string windowPlacementFile;
+
+    public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
+        this.windowPlacementFile = windowPlacementFile ?? WindowPlacementStore.DefaultPath;
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
+        WindowPlacementStore.Restore(this, this.windowPlacementFile);
         rail.BackColor = Look.Deep; main.BackColor = Look.Canvas; cards.BackColor = Look.Canvas; bar.BackColor = Look.Canvas;
         brand.Text = "Pen / 账号库"; brand.ForeColor = Color.White;
         railTitle.Text = "工作区"; railTitle.ForeColor = Color.FromArgb(186, 179, 201);
@@ -83,9 +87,16 @@ internal sealed class SwitcherForm : Form
             }
             finally { closeAfterStop = true; BeginInvoke(Close); }
         };
-        Resize += (_, _) => Arrange(); DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
+        Resize += (_, _) => Arrange(); ResizeEnd += (_, _) => SaveWindowPlacement();
+        FormClosing += (_, e) => { if (!e.Cancel) SaveWindowPlacement(); };
+        DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
         KeyPreview = true; KeyDown += (_, e) => { if (main.Visible && e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; } };
         Arrange();
+    }
+    private void SaveWindowPlacement()
+    {
+        try { WindowPlacementStore.Save(this, windowPlacementFile); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
     private void UpdateNavigation()
     {
@@ -158,15 +169,15 @@ internal sealed class SwitcherForm : Form
         int ColumnCount() => !savedOnly && contentWidth >= 515 ? 2 : 1;
         int columns = ColumnCount();
         bool overflow = HeightFor(columns) > cards.LogicalHeight();
-        if (overflow) contentWidth -= SystemInformation.VerticalScrollBarWidth * 96 / DeviceDpi + 5;
+        if (overflow) contentWidth -= 16;
         columns = ColumnCount();
         int height = HeightFor(columns);
         int width = (contentWidth - (columns - 1) * 14) / columns;
         scroll.Visible = overflow;
-        scroll.Bounds = new Rectangle(cards.Width - SystemInformation.VerticalScrollBarWidth, 0, SystemInformation.VerticalScrollBarWidth, cards.Height);
+        scroll.Bounds = new Rectangle(cards.Width - cards.U(11), cards.U(4), cards.U(9), Math.Max(1, cards.Height - cards.U(8)));
         scroll.LargeChange = cards.Height;
-        scroll.Maximum = Math.Max(0, cards.U(height) - 1);
-        scroll.Value = overflow ? Math.Min(scroll.Value, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1)) : 0;
+        scroll.Maximum = Math.Max(0, cards.U(height) - cards.Height);
+        scroll.Value = overflow ? Math.Min(scroll.Value, scroll.Maximum) : 0;
         deck.SetBounds(0, -scroll.Value, cards.U(contentWidth), Math.Max(cards.Height, cards.U(height)));
         for (int i = 0; i < deck.Controls.Count; i++)
             deck.Controls[i].Bounds = empty ? cards.R(0, 0, contentWidth, 115) : cards.R(i % columns * (width + 14), i / columns * (itemHeight + gap), width, itemHeight);
@@ -174,7 +185,7 @@ internal sealed class SwitcherForm : Form
     private void ScrollCards(object? sender, MouseEventArgs e)
     {
         if (!scroll.Visible) return;
-        scroll.Value = Math.Clamp(scroll.Value - Math.Sign(e.Delta) * cards.U(54), 0, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1));
+        scroll.Value = Math.Clamp(scroll.Value - Math.Sign(e.Delta) * cards.U(54), 0, scroll.Maximum);
         if (e is HandledMouseEventArgs wheel) wheel.Handled = true;
     }
     private void RevealCard(AccountCard card)
@@ -182,7 +193,7 @@ internal sealed class SwitcherForm : Form
         int offset = scroll.Value;
         if (card.Top < offset) offset = card.Top;
         else if (card.Bottom > offset + cards.Height) offset = card.Bottom - cards.Height;
-        scroll.Value = Math.Clamp(offset, 0, Math.Max(0, scroll.Maximum - scroll.LargeChange + 1));
+        scroll.Value = Math.Clamp(offset, 0, scroll.Maximum);
     }
     private void RenderCards()
     {
@@ -243,19 +254,24 @@ internal sealed class SwitcherForm : Form
             BackColor = Look.Canvas,
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
-            ClientSize = new Size(366, 150),
+            ClientSize = new Size(430, 242),
             MinimizeBox = false,
             MaximizeBox = false,
             ShowInTaskbar = false
         };
-        var label = LabelOf(10, true); label.Text = "配置名称"; label.SetBounds(18, 13, 325, 24);
-        var box = new TextBox { Text = slot?.Name ?? "", MaxLength = 48, Bounds = new(18, 45, 330, 30) };
-        var yes = new ActionButton("保存") { Fill = Look.Purple, Ink = Color.White, Stroke = null, DialogResult = DialogResult.OK, Bounds = new(252, 97, 96, 34) };
-        var no = new ActionButton("取消") { DialogResult = DialogResult.Cancel, Bounds = new(158, 97, 88, 34) };
-        dialog.Controls.AddRange([label, box, yes, no]); dialog.AcceptButton = yes; dialog.CancelButton = no; dialog.Shown += (_, _) => { box.Select(); box.SelectAll(); };
+        var heading = LabelOf(15, true); heading.Text = slot == null ? "创建本地账号配置" : "编辑账号信息"; heading.SetBounds(22, 16, 380, 30);
+        var description = LabelOf(8.5f); description.Text = slot == null ? "创建后可在 Pen 中完成登录，再将会话记录到账号库。" : "修改展示名称，或进入凭据页管理邮箱、密码和开发者密钥。"; description.SetBounds(22, 46, 380, 24);
+        var card = new SurfaceCard { Bounds = new(18, 78, 394, 102) };
+        var label = LabelOf(8.5f, true); label.Text = "配置名称"; label.SetBounds(16, 10, 350, 22);
+        var box = new ProductTextBox { Text = slot?.Name ?? "", MaxLength = 48, AccessibleName = "配置名称" };
+        var frame = new InputFrame(box) { Bounds = new(15, 39, 364, 42) };
+        card.Controls.AddRange([label, frame]);
+        var yes = new ActionButton("保存", "check") { Fill = Look.Purple, Ink = Color.White, Stroke = null, DialogResult = DialogResult.OK, Bounds = new(316, 194, 96, 36) };
+        var no = new ActionButton("取消") { DialogResult = DialogResult.Cancel, Bounds = new(220, 194, 88, 36) };
+        dialog.Controls.AddRange([heading, description, card, yes, no]); dialog.AcceptButton = yes; dialog.CancelButton = no; dialog.Shown += (_, _) => { box.Select(); box.SelectAll(); };
         if (slot != null)
         {
-            var keys = new ActionButton("账号凭据") { Bounds = new(18, 97, 120, 34) };
+            var keys = new ActionButton("账号凭据", "open") { Bounds = new(18, 194, 126, 36) };
             keys.Click += (_, _) => {
                 try {
                     var selected = store.Read().Slots.Single(s => s.Id == slot.Id);

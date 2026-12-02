@@ -74,9 +74,10 @@ internal static class Fixture
             var uiStore = new ProfileStore(uiRoot, () => false);
             var uiB = uiStore.NameSlot("B");
             var uiLive = Path.Combine(uiRoot, Modern);
+            var windowFile = Path.Combine(temp.FullName, "window.json");
             File.WriteAllText(uiLive, A);
             int launched = 0;
-            using (var form = new SwitcherForm(uiStore, () => false, () => launched++))
+            using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile))
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
@@ -95,7 +96,8 @@ internal static class Fixture
                 var settingsNav = components.OfType<ActionButton>().Single(x => x.Text == "设置与关于");
                 settingsNav.PerformClick();
                 var settings = Descendants(form).OfType<SettingsPage>().Single();
-                Check(form.OwnedForms.Length == 0 && settings.Visible && !page.Visible && settingsNav.SelectedTab, "inline settings navigation");
+                Check(form.OwnedForms.Length == 0 && settings.Visible && !page.Visible && settingsNav.SelectedTab && !settings.AutoScroll &&
+                    Descendants(settings).OfType<SlimScrollBar>().Any(), "inline settings navigation");
                 foreach (var size in new[] { form.MinimumSize, new Size(1120, 740) }) {
                     form.Size = size; Application.DoEvents();
                     Check(!settings.HorizontalScroll.Visible && settings.Right <= form.ClientSize.Width + 1, "settings width after resize");
@@ -118,7 +120,8 @@ internal static class Fixture
                     Check(!registration.HorizontalScroll.Visible && registration.Right <= form.ClientSize.Width + 1, "registration width after resize");
                 }
                 Check(Descendants(registration).OfType<Button>().Any(b => b.Text == "开始注册") &&
-                    Descendants(registration).OfType<ComboBox>().Any(c => c.AccessibleName == "邮箱域名"), "registration controls");
+                    Descendants(registration).OfType<ProductComboBox>().Any(c => c.AccessibleName == "邮箱域名") &&
+                    Descendants(registration).OfType<ProductTextBox>().Count() >= 6, "registration controls");
                 logs.Add("PASS inline registration page, sidebar state and narrow/wide layouts");
                 components.OfType<Button>().Single(x => x.Text == "全部账号").PerformClick();
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
@@ -135,6 +138,14 @@ internal static class Fixture
                 Check(launched == 2 && uiStore.Read().Active == Guid.Empty && File.ReadAllText(uiLive) == A, "UI rollback");
                 form.Close();
             }
+            var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException("window placement was not saved on close");
+            Check(savedWindow is { Width: >= 750, Height: >= 500 }, "window placement dimensions");
+            using (var restored = new SwitcherForm(uiStore, () => false, () => { }, windowPlacementFile: windowFile))
+                Check(restored.StartPosition == FormStartPosition.Manual && restored.Bounds.Size == savedWindow.Bounds.Size, "window placement was not restored");
+            var area = Screen.PrimaryScreen!.WorkingArea;
+            var normalized = WindowPlacementStore.Normalize(new WindowPlacement(1, -50000, -50000, 120, 100, true), new Size(750, 500), [area], area);
+            Check(normalized.Width >= 750 && normalized.Height >= 500 && area.IntersectsWith(normalized.Bounds) && normalized.Maximized, "window placement normalization");
+            logs.Add("PASS window size, position and maximized state persistence with off-screen recovery");
             logs.Add("PASS WinForms selection, switch-and-launch and previous-account buttons (fixture launcher)");
             var historyRoot = temp.CreateSubdirectory("history").FullName;
             var history = new ProfileStore(historyRoot, () => false);
@@ -161,7 +172,7 @@ internal static class Fixture
             history.RecordCurrent();
             File.WriteAllText(activeFile, A.Replace("a@example.invalid", "guest@example.invalid"));
             int opens = 0;
-            using (var window = new SwitcherForm(history, () => false, () => opens++))
+            using (var window = new SwitcherForm(history, () => false, () => opens++, windowPlacementFile: Path.Combine(temp.FullName, "history-window.json")))
             {
                 window.Opacity = 0; window.ShowInTaskbar = false; window.Show(); Application.DoEvents();
                 var controls = Descendants(window).ToList();
@@ -249,13 +260,28 @@ internal static class Fixture
             }
             Check(keyStore.Read().Slots.Single(s => s.Id == Guid.Empty).ProtectedKey == null, "cross-account key");
             var index = File.ReadAllText(Path.Combine(temp.FullName, "keys", ".pendev-account-switcher", "profiles.json"));
-            Check(!index.Contains(sampleKey) && !index.Contains("FixturePass2468"), "plaintext credentials persisted");
+            Check(!index.Contains(sampleKey) && index.Contains(" FixturePass2468 "), "plaintext password and encrypted developer key persistence");
             keyStore.SetDeveloperKey(keyOwner.Id, "pencil_cli_replaced", "updated");
             Check(ProfileStore.ReadDeveloperKey(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id)) == "pencil_cli_replaced", "key replacement");
             keyStore.SetDeveloperKey(keyOwner.Id, null, null);
             keyStore.SetLoginPassword(keyOwner.Id, null);
-            Check(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id) is { ProtectedKey: null, ProtectedPassword: null }, "credential removal");
-            logs.Add("PASS per-profile login password and developer key use DPAPI and survive rename, replace and remove");
+            Check(keyStore.Read().Slots.Single(s => s.Id == keyOwner.Id) is { ProtectedKey: null, Password: null, ProtectedPassword: null }, "credential removal");
+
+            var legacyPasswordRoot = temp.CreateSubdirectory("legacy-password").FullName;
+            var legacyPasswordStore = new ProfileStore(legacyPasswordRoot, () => false);
+            var legacyOwner = legacyPasswordStore.NameSlot("legacy owner");
+            var legacyCatalog = legacyPasswordStore.Read();
+            byte[] legacyClear = Encoding.UTF8.GetBytes("LegacyPass2468");
+            byte[] legacyEntropy = legacyOwner.Id.ToByteArray().Concat(Encoding.UTF8.GetBytes("pen-login-password-v1")).ToArray();
+            string legacyProtected;
+            try { legacyProtected = Convert.ToBase64String(ProtectedData.Protect(legacyClear, legacyEntropy, DataProtectionScope.CurrentUser)); }
+            finally { CryptographicOperations.ZeroMemory(legacyClear); }
+            legacyCatalog = legacyCatalog with { Slots = legacyCatalog.Slots.Select(s => s.Id == legacyOwner.Id ? s with { ProtectedPassword = legacyProtected } : s).ToList() };
+            string legacyIndex = Path.Combine(legacyPasswordRoot, ".pendev-account-switcher", "profiles.json");
+            File.WriteAllBytes(legacyIndex, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(legacyCatalog));
+            var migratedOwner = legacyPasswordStore.Read().Slots.Single(s => s.Id == legacyOwner.Id);
+            Check(migratedOwner is { Password: "LegacyPass2468", ProtectedPassword: null } && File.ReadAllText(legacyIndex).Contains("LegacyPass2468"), "legacy password migration");
+            logs.Add("PASS login passwords persist as plaintext, legacy DPAPI values migrate, and developer keys remain encrypted");
             var themeFile = Path.Combine(temp.FullName, "appearance.json");
             Check(Appearance.ReadPreference(themeFile) == ThemeChoice.System, "default theme");
             foreach (var choice in Enum.GetValues<ThemeChoice>())
@@ -329,17 +355,18 @@ internal static class Fixture
             File.WriteAllText(Path.Combine(importedRoot, Modern), A);
             var importedStore = new ProfileStore(importedRoot, () => false);
             var imported = importedStore.ImportSession("registered@example.invalid", "fixture-session-token", "FixturePass2468");
+            string importedIndex = File.ReadAllText(Path.Combine(importedRoot, ".pendev-account-switcher", "profiles.json"));
             using (var importedJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(importedRoot, Modern))))
                 Check(imported.Email == "registered@example.invalid" && importedStore.Read().Slots.Count == 2 &&
                     importedJson.RootElement.GetProperty("token").GetString() == "fixture-session-token" &&
-                    ProfileStore.ReadLoginPassword(imported) == "FixturePass2468", "session import");
+                    ProfileStore.ReadLoginPassword(imported) == "FixturePass2468" && importedIndex.Contains("FixturePass2468"), "session import");
             var runningRoot = temp.CreateSubdirectory("running-import").FullName;
             File.WriteAllText(Path.Combine(runningRoot, Modern), A);
             var runningStore = new ProfileStore(runningRoot, () => true);
             var queued = runningStore.ImportSession("queued@example.invalid", "fixture-queued-token", "QueuedPass2468");
             Check(File.ReadAllText(Path.Combine(runningRoot, Modern)) == A && runningStore.Read().Active == Guid.Empty && queued.Snapshot != null &&
-                ProfileStore.ReadLoginPassword(queued) == "QueuedPass2468", "running import changed live session");
-            logs.Add("PASS imported sessions keep encrypted passwords and preserve a running Pen session");
+                ProfileStore.ReadLoginPassword(queued) == "QueuedPass2468", "running import preserves live session");
+            logs.Add("PASS imported sessions keep plaintext passwords and preserve a running Pen session");
             logs.Add("RESULT PASS");
             return 0;
         }

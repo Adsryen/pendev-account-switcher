@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace PenAccounts;
 
@@ -109,6 +110,196 @@ internal class RoundedPanel : Panel
     {
         ResizeRedraw = true;
         DoubleBuffered = true;
+    }
+}
+
+internal sealed class SurfaceCard : RoundedPanel
+{
+    internal int Radius { get; set; } = 12;
+    internal Color Fill { get; set; } = Color.White;
+    internal Color Stroke { get; set; } = Look.Edge;
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        e.Graphics.Clear(Appearance.Fill(Parent?.BackColor ?? Look.Canvas));
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Look.Surface(e.Graphics, new Rectangle(1, 1, Width - 3, Height - 3), this.U(Radius), Fill, Stroke);
+    }
+}
+
+internal sealed class ProductTextBox : TextBox
+{
+    private const int EmSetMargins = 0x00D3;
+    private const int EcLeftMargin = 0x0001;
+    private const int EcRightMargin = 0x0002;
+
+    internal ProductTextBox()
+    {
+        BorderStyle = BorderStyle.None;
+        Font = Look.Font(9.25f);
+        BackColor = Color.White;
+        ForeColor = Look.Ink;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyMargins();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        if (IsHandleCreated) ApplyMargins();
+    }
+
+    private void ApplyMargins()
+    {
+        int margin = this.U(2);
+        SendMessage(Handle, EmSetMargins, (IntPtr)(EcLeftMargin | EcRightMargin), (IntPtr)(margin | margin << 16));
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+}
+
+internal sealed class InputFrame : RoundedPanel
+{
+    internal Control Editor { get; }
+    private bool active;
+
+    internal InputFrame(Control editor)
+    {
+        Editor = editor;
+        Height = 34;
+        MinimumSize = new Size(40, 34);
+        BackColor = Color.White;
+        editor.BackColor = Color.White;
+        editor.ForeColor = Look.Ink;
+        editor.GotFocus += (_, _) => { active = true; Invalidate(); };
+        editor.LostFocus += (_, _) => { active = false; Invalidate(); };
+        Controls.Add(editor);
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (Editor is TextBoxBase box && box.Multiline)
+            Editor.Bounds = new Rectangle(this.U(9), this.U(7), Math.Max(1, Width - this.U(18)), Math.Max(1, Height - this.U(14)));
+        else
+            Editor.Bounds = new Rectangle(this.U(9), Math.Max(this.U(3), (Height - Editor.PreferredSize.Height) / 2), Math.Max(1, Width - this.U(18)), Editor.PreferredSize.Height);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        e.Graphics.Clear(Appearance.Fill(Parent?.BackColor ?? Look.Canvas));
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Look.Surface(e.Graphics, new Rectangle(1, 1, Width - 3, Height - 3), this.U(8), Color.White, active ? Look.Purple : Look.Edge);
+    }
+}
+
+internal sealed class ProductComboBox : ComboBox
+{
+    internal ProductComboBox()
+    {
+        Font = Look.Font(9.25f);
+        FlatStyle = FlatStyle.Flat;
+        DrawMode = DrawMode.OwnerDrawFixed;
+        ItemHeight = 25;
+        BackColor = Color.White;
+        ForeColor = Look.Ink;
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        bool selected = (e.State & DrawItemState.Selected) != 0;
+        using var fill = new SolidBrush(Appearance.Fill(selected ? Look.Lilac : Color.White));
+        e.Graphics.FillRectangle(fill, e.Bounds);
+        TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font,
+            new Rectangle(e.Bounds.X + this.U(8), e.Bounds.Y, e.Bounds.Width - this.U(12), e.Bounds.Height),
+            Appearance.Ink(selected ? Look.Purple : Look.Ink), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+        if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
+    }
+}
+
+internal sealed class SlimScrollBar : Control
+{
+    private int maximum, largeChange = 1, value;
+    private bool over, dragging;
+    private int dragOffset;
+
+    internal event EventHandler? ValueChanged;
+    internal int Maximum { get => maximum; set { maximum = Math.Max(0, value); Value = this.value; Invalidate(); } }
+    internal int LargeChange { get => largeChange; set { largeChange = Math.Max(1, value); Invalidate(); } }
+    internal int Value
+    {
+        get => value;
+        set
+        {
+            int next = Math.Clamp(value, 0, maximum);
+            if (this.value == next) return;
+            this.value = next;
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+        }
+    }
+
+    internal SlimScrollBar()
+    {
+        Width = 11;
+        Cursor = Cursors.Hand;
+        TabStop = false;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    internal void ScrollBy(int amount) => Value += amount;
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left || maximum == 0) return;
+        var thumb = Thumb();
+        if (thumb.Contains(e.Location)) { dragging = true; dragOffset = e.Y - thumb.Top; Capture = true; }
+        else Value = OffsetFrom(e.Y - thumb.Height / 2);
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (dragging) Value = OffsetFrom(e.Y - dragOffset);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        dragging = false;
+        Capture = false;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.Clear(Appearance.Fill(Parent?.BackColor ?? Look.Canvas));
+        if (maximum == 0) return;
+        var thumb = Thumb();
+        Look.Surface(e.Graphics, thumb, Math.Max(2, thumb.Width / 2f), over || dragging ? Look.Muted : Look.Edge);
+    }
+
+    private Rectangle Thumb()
+    {
+        int track = Math.Max(1, Height - this.U(4));
+        int thumbHeight = Math.Clamp((int)Math.Round(track * (double)largeChange / (maximum + largeChange)), this.U(28), track);
+        int travel = Math.Max(0, track - thumbHeight);
+        int top = this.U(2) + (maximum == 0 ? 0 : (int)Math.Round(travel * (double)value / maximum));
+        return new Rectangle(this.U(2), top, Math.Max(3, Width - this.U(4)), thumbHeight);
+    }
+
+    private int OffsetFrom(int thumbTop)
+    {
+        int track = Math.Max(1, Height - this.U(4));
+        int thumbHeight = Thumb().Height;
+        int travel = Math.Max(1, track - thumbHeight);
+        return (int)Math.Round(Math.Clamp(thumbTop - this.U(2), 0, travel) * (double)maximum / travel);
     }
 }
 

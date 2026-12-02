@@ -4,13 +4,17 @@ namespace PenAccounts;
 
 internal class WorkspacePage : UserControl
 {
-    private readonly TableLayoutPanel stack = new() { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, Padding = new Padding(26, 22, 26, 14) };
+    private readonly TableLayoutPanel stack = new() { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(26, 22, 26, 14) };
+    private readonly SlimScrollBar scroll = new() { Visible = false };
+    private bool arranging;
     protected WorkspacePage(string title, string description)
     {
         SuspendLayout();
-        AccessibleName = title + " 页面"; BackColor = Look.Canvas; AutoScroll = true;
+        AccessibleName = title + " 页面"; BackColor = Look.Canvas; AutoScroll = false;
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        Controls.Add(stack);
+        Controls.AddRange([stack, scroll]);
+        scroll.ValueChanged += (_, _) => stack.Top = -scroll.Value;
+        stack.SizeChanged += (_, _) => UpdateScroll();
         Append(stack, Caption(title, 22, true), 3);
         Append(stack, Caption(description), 18);
     }
@@ -19,6 +23,43 @@ internal class WorkspacePage : UserControl
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         ResumeLayout(true);
+        UpdateScroll();
+    }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateScroll(); }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (scroll.Visible)
+        {
+            scroll.ScrollBy(-Math.Sign(e.Delta) * this.U(56));
+            if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        }
+        base.OnMouseWheel(e);
+    }
+    private void UpdateScroll()
+    {
+        if (arranging || ClientSize.Width < 1 || ClientSize.Height < 1) return;
+        arranging = true;
+        try
+        {
+            int gutter = this.U(16);
+            int width = ClientSize.Width - (scroll.Visible ? gutter : 0);
+            stack.Width = Math.Max(1, width);
+            stack.PerformLayout();
+            int contentHeight = stack.PreferredSize.Height;
+            bool needed = contentHeight > ClientSize.Height;
+            width = ClientSize.Width - (needed ? gutter : 0);
+            stack.Width = Math.Max(1, width);
+            stack.PerformLayout();
+            contentHeight = stack.PreferredSize.Height;
+            scroll.Visible = needed;
+            scroll.Bounds = new Rectangle(ClientSize.Width - this.U(13), this.U(8), this.U(10), Math.Max(1, ClientSize.Height - this.U(16)));
+            scroll.LargeChange = ClientSize.Height;
+            scroll.Maximum = Math.Max(0, contentHeight - ClientSize.Height);
+            stack.SetBounds(0, -scroll.Value, width, contentHeight);
+            stack.BringToFront();
+            scroll.BringToFront();
+        }
+        finally { arranging = false; }
     }
     protected TableLayoutPanel Section(string title, string icon, string tag = "")
     {

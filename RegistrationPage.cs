@@ -7,14 +7,14 @@ internal sealed class RegistrationPage : WorkspacePage
     private readonly ProfileStore store;
     private readonly Func<bool> penRunning;
     private readonly Action completed;
-    private readonly TextBox apiBase = Field("临时邮箱 API 地址"), adminKey = Field("管理员密钥（可留空）", true),
+    private readonly ProductTextBox apiBase = Field("临时邮箱 API 地址"), adminKey = Field("管理员密钥（可留空）", true),
         sitePassword = Field("站点密码（可留空）", true), currentEmail = Field("等待创建邮箱"),
         displayName = Field("注册显示名称"), accountPassword = Field("注册账号密码", true), log = new() {
-            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Height = 116, Dock = DockStyle.Top,
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None, Height = 116, Dock = DockStyle.Top,
             BorderStyle = BorderStyle.None, BackColor = Look.Code, ForeColor = Look.Ink, Font = Look.Font(8.75f), AccessibleName = "注册日志" };
-    private readonly ComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 230, Font = Look.Font(9.25f), AccessibleName = "邮箱域名" };
+    private readonly ProductComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 230, AccessibleName = "邮箱域名" };
     private readonly Label mailHint = Caption("填写兼容 cloudflare_temp_email 的部署地址，密钥会由 Windows 当前用户加密保存。"),
-        stage = Caption("尚未开始", 10, true), result = Caption("完成后将会话和加密密码加入账号库；Pen 已关闭时会直接成为当前会话。"),
+        stage = Caption("尚未开始", 10, true), result = Caption("完成后将会话和登录密码加入账号库；Pen 已关闭时会直接成为当前会话。"),
         chromeHint = Caption("使用本机 Chrome 与独立临时配置。浏览器窗口保持可见，可随时接管页面。"),
         emailLabel = Caption("当前邮箱", 8.5f, true);
     private readonly ActionButton refresh = Action("检测域名", "refresh", 108), save = Action("保存配置", "save", 108),
@@ -40,7 +40,7 @@ internal sealed class RegistrationPage : WorkspacePage
         Append(mail, Row(refresh, save), 4);
 
         var browser = Section("Chrome 注册", "register", "单次");
-        Append(browser, chromeHint, 8); Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, currentEmail, 8);
+        Append(browser, chromeHint, 8); Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, Frame(currentEmail), 8);
         var account = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
         account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45)); account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
         var namePanel = Labeled("显示名称", displayName); var passwordPanel = Labeled("账号密码", accountPassword);
@@ -49,7 +49,8 @@ internal sealed class RegistrationPage : WorkspacePage
         Append(browser, stage, 8); cancel.Enabled = false; Append(browser, Row(start, cancel), 4);
 
         var finish = Section("过程与完成", "check", "自动归档");
-        Append(finish, result, 8); Append(finish, log, 4);
+        Append(finish, result, 8);
+        var logFrame = Frame(log); logFrame.Height = 130; Append(finish, logFrame, 4);
         refresh.Click += async (_, _) => await RefreshDomains();
         save.Click += (_, _) => SaveSettings(true);
         start.Click += async (_, _) => await Register();
@@ -167,6 +168,8 @@ internal sealed class RegistrationPage : WorkspacePage
     {
         if (InvokeRequired) { BeginInvoke(() => AppendLog(value)); return; }
         log.AppendText($"[{DateTime.Now:HH:mm:ss}] {value}{Environment.NewLine}");
+        log.SelectionStart = log.TextLength;
+        log.ScrollToCaret();
     }
     private void ShowError(Exception e) { stage.Text = "操作失败"; AppendLog(e.Message); MessageBox.Show(this, e.Message, "自动注册", MessageBoxButtons.OK, MessageBoxIcon.Error); }
     private void SetBusy(bool value, bool registration)
@@ -195,12 +198,14 @@ internal sealed class RegistrationPage : WorkspacePage
 
     private static string GenerateDisplayName() => "Pen User " + Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
 
-    private static TextBox Field(string accessibleName, bool secret = false) => new() {
-        Dock = DockStyle.Top, Height = 31, BorderStyle = BorderStyle.FixedSingle, Font = Look.Font(9.25f),
+    private static ProductTextBox Field(string accessibleName, bool secret = false) => new() {
+        Dock = DockStyle.Top, Height = 31, Font = Look.Font(9.25f),
         AccessibleName = accessibleName, UseSystemPasswordChar = secret };
+    private static InputFrame Frame(Control field) => new(field) { Dock = DockStyle.Top };
     private static TableLayoutPanel Labeled(string label, Control field)
     {
         var panel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); Append(panel, Caption(label, 8.5f, true), 4); Append(panel, field, 0); return panel;
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); Append(panel, Caption(label, 8.5f, true), 4);
+        Append(panel, field is TextBoxBase ? Frame(field) : field, 0); return panel;
     }
 }

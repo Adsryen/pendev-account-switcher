@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace PenAccounts;
 
 internal sealed record Slot(Guid Id, string Name, string? Email = null, Guid? Snapshot = null, string? KeyLabel = null,
-    string? ProtectedKey = null, string? ProtectedPassword = null);
+    string? ProtectedKey = null, string? Password = null, string? ProtectedPassword = null);
 internal sealed record Handoff(Guid Source, Guid Target, int FromMask, int ToMask, bool Loading);
 internal sealed record Catalog(int Version, Guid Active, Guid? Previous, List<Slot> Slots, Handoff? Pending);
 
@@ -83,6 +83,22 @@ internal sealed class ProfileStore
             (state.Pending is Handoff h && (h.Source != state.Active || h.Target == h.Source ||
               !state.Slots.Any(s => s.Id == h.Target) || h.FromMask is < 0 or > 3 || h.ToMask is < 0 or > 3)))
             throw new InvalidDataException("配置索引无效。请先检查 profiles.json。");
+        bool migrated = false;
+        for (int i = 0; i < state.Slots.Count; i++)
+        {
+            var slot = state.Slots[i];
+            if (slot.Password == null && slot.ProtectedPassword != null)
+            {
+                state.Slots[i] = slot with { Password = ValidateLoginPassword(UnprotectLegacyPassword(slot.Id, slot.ProtectedPassword)), ProtectedPassword = null };
+                migrated = true;
+            }
+            else if (slot.Password != null && slot.ProtectedPassword != null)
+            {
+                state.Slots[i] = slot with { ProtectedPassword = null };
+                migrated = true;
+            }
+        }
+        if (migrated) Save(state);
         return state;
     }
 
@@ -139,24 +155,25 @@ internal sealed class ProfileStore
         RequireReady(catalog);
         var index = catalog.Slots.FindIndex(s => s.Id == account);
         if (index < 0) throw new ArgumentException("账号不存在。");
-        catalog.Slots[index] = catalog.Slots[index] with { ProtectedPassword = ProtectPassword(account, password) };
+        catalog.Slots[index] = catalog.Slots[index] with { Password = ValidateLoginPassword(password), ProtectedPassword = null };
         Save(catalog);
     }
 
-    internal static string ReadLoginPassword(Slot slot) => UnprotectPassword(slot.Id,
-        slot.ProtectedPassword ?? throw new InvalidOperationException("这个账号尚未保存登录密码。"));
+    internal static bool HasLoginPassword(Slot slot) => slot.Password != null || slot.ProtectedPassword != null;
 
-    private static string? ProtectPassword(Guid account, string? password)
+    internal static string ReadLoginPassword(Slot slot) => slot.Password ?? (slot.ProtectedPassword != null
+        ? UnprotectLegacyPassword(slot.Id, slot.ProtectedPassword)
+        : throw new InvalidOperationException("这个账号尚未保存登录密码。"));
+
+    private static string? ValidateLoginPassword(string? password)
     {
         if (password == null) return null;
         if (password.Length is < 8 or > 256 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit) || password.Any(char.IsControl))
             throw new ArgumentException("密码至少 8 个字符，并包含大写字母、小写字母和数字。");
-        byte[] clear = Encoding.UTF8.GetBytes(password);
-        try { return Convert.ToBase64String(ProtectedData.Protect(clear, PasswordEntropy(account), DataProtectionScope.CurrentUser)); }
-        finally { CryptographicOperations.ZeroMemory(clear); }
+        return password;
     }
 
-    private static string UnprotectPassword(Guid account, string protectedValue)
+    private static string UnprotectLegacyPassword(Guid account, string protectedValue)
     {
         byte[] clear = ProtectedData.Unprotect(Convert.FromBase64String(protectedValue), PasswordEntropy(account), DataProtectionScope.CurrentUser);
         try { return Encoding.UTF8.GetString(clear); }
@@ -305,7 +322,7 @@ internal sealed class ProfileStore
             var runningCurrent = state.Slots.Single(s => s.Id == state.Active);
             var runningTarget = state.Slots.FirstOrDefault(s => SameEmail(s.Email, email)) ??
                 (runningCurrent.Snapshot == null && ReadLogin() == null ? runningCurrent : new Slot(Guid.NewGuid(), email));
-            if (password != null) runningTarget = runningTarget with { ProtectedPassword = ProtectPassword(runningTarget.Id, password) };
+            if (password != null) runningTarget = runningTarget with { Password = ValidateLoginPassword(password), ProtectedPassword = null };
             return PersistLogin(state, new SessionImage(email, new Dictionary<string, byte[]> { [SessionFiles[0]] = sessionBytes }),
                 runningTarget, runningTarget.Id == Guid.Empty && runningTarget.Name == "本机默认" ? email : runningTarget.Name, false);
         }
@@ -335,7 +352,7 @@ internal sealed class ProfileStore
         var current = state.Slots.Single(s => s.Id == state.Active);
         var target = state.Slots.FirstOrDefault(s => SameEmail(s.Email, email)) ??
             (current.Snapshot == null ? current : new Slot(Guid.NewGuid(), email));
-        if (password != null) target = target with { ProtectedPassword = ProtectPassword(target.Id, password) };
+        if (password != null) target = target with { Password = ValidateLoginPassword(password), ProtectedPassword = null };
         var targetName = target.Id == Guid.Empty && target.Name == "本机默认" ? email : target.Name;
         return PersistLogin(state, image, target, targetName);
     }
