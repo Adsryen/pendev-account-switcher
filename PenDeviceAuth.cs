@@ -26,8 +26,8 @@ internal sealed class PenDeviceAuth
     internal async Task<DeviceAuthorization> StartAsync(CancellationToken cancellationToken)
     {
         using var response = await http.PostAsJsonAsync(apiBase + "/api/auth/device-auth/device-code",
-            new { deviceId = DeviceId, clientType = "desktop", clientHost = "win32" }, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            new { deviceId = DeviceId, clientType = "desktop", clientHost = "win32" }, cancellationToken).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"Pen 设备登录启动失败（HTTP {(int)response.StatusCode}）。");
         return ParseDeviceAuthorization(body, apiBase);
     }
@@ -35,21 +35,29 @@ internal sealed class PenDeviceAuth
     internal async Task<PenSession> PollTokenAsync(DeviceAuthorization authorization, Action<string>? progress, CancellationToken cancellationToken)
     {
         var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(30, authorization.ExpiresIn));
+        var started = DateTimeOffset.UtcNow;
         int interval = Math.Max(1, authorization.Interval);
+        int attempt = 0;
         while (DateTimeOffset.UtcNow < deadline)
         {
+            attempt++;
             using var response = await http.PostAsJsonAsync(apiBase + "/api/auth/device-auth/device-code/token",
-                new { deviceCode = authorization.DeviceCode, deviceId = DeviceId, clientType = "desktop" }, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                new { deviceCode = authorization.DeviceCode, deviceId = DeviceId, clientType = "desktop" }, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (response.IsSuccessStatusCode) return ParseSession(body);
             if (response.StatusCode == HttpStatusCode.BadRequest && IsPending(body, out bool slowDown))
             {
                 if (slowDown) interval = Math.Min(15, interval + 2);
-                progress?.Invoke("等待浏览器确认 Pen 登录…");
-                await Task.Delay(TimeSpan.FromSeconds(interval), cancellationToken);
+                int elapsed = Math.Max(1, (int)(DateTimeOffset.UtcNow - started).TotalSeconds);
+                progress?.Invoke(slowDown
+                    ? $"Pen 要求降低设备确认频率，{interval} 秒后重试（已等待 {elapsed} 秒）"
+                    : $"设备授权尚未生效，正在进行第 {attempt} 次确认（已等待 {elapsed} 秒）");
+                await Task.Delay(TimeSpan.FromSeconds(interval), cancellationToken).ConfigureAwait(false);
                 continue;
             }
-            throw new HttpRequestException($"Pen 设备登录确认失败（HTTP {(int)response.StatusCode}）。");
+            if (response.StatusCode == HttpStatusCode.BadRequest && ErrorCode(body) == "expired_token")
+                throw new TimeoutException("Pen 设备登录码已过期，请重新开始注册。");
+            throw new HttpRequestException($"Pen 设备登录确认失败（HTTP {(int)response.StatusCode}）：{ErrorMessage(body)}");
         }
         throw new TimeoutException("Pen 设备登录已过期。");
     }
@@ -94,6 +102,28 @@ internal sealed class PenDeviceAuth
             return error is "authorization_pending" or "slow_down";
         }
         catch (JsonException) { return false; }
+    }
+
+    private static string? ErrorCode(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static string ErrorMessage(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String) return message.GetString()!;
+            if (doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String) return error.GetString()!;
+        }
+        catch (JsonException) { }
+        return json.Length <= 240 ? json : json[..240];
     }
 
     private static string Required(JsonElement root, string name) =>

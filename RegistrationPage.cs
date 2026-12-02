@@ -112,9 +112,11 @@ internal sealed class RegistrationPage : WorkspacePage
         try
         {
             var config = SaveSettings(false);
+            string registrationName = displayName.Text.Trim();
+            string registrationPassword = accountPassword.Text;
             if (string.IsNullOrWhiteSpace(config.Domain)) throw new ArgumentException("请选择或填写邮箱域名。");
-            if (displayName.Text.Trim().Length is < 1 or > 50) throw new ArgumentException("显示名称需要 1 至 50 个字符。");
-            if (accountPassword.Text.Length is < 8 or > 256 || !accountPassword.Text.Any(char.IsUpper) || !accountPassword.Text.Any(char.IsLower) || !accountPassword.Text.Any(char.IsDigit))
+            if (registrationName.Length is < 1 or > 50) throw new ArgumentException("显示名称需要 1 至 50 个字符。");
+            if (registrationPassword.Length is < 8 or > 256 || !registrationPassword.Any(char.IsUpper) || !registrationPassword.Any(char.IsLower) || !registrationPassword.Any(char.IsDigit))
                 throw new ArgumentException("账号密码至少 8 个字符，并包含大写字母、小写字母和数字。");
             cancellation = new CancellationTokenSource(); SetBusy(true, true); log.Clear(); currentEmail.Text = "正在创建…";
             using var mailHttp = TempMailHttp.CreateClient(TimeSpan.FromSeconds(40));
@@ -143,17 +145,21 @@ internal sealed class RegistrationPage : WorkspacePage
             if (needsProfile)
             {
                 SetStage("正在填写姓名并设置账号密码");
-                await chrome.SubmitProfileAsync(displayName.Text.Trim(), accountPassword.Text, cancellation.Token);
+                await chrome.SubmitProfileAsync(registrationName, registrationPassword, cancellation.Token);
                 AppendLog("姓名和账号密码已提交。");
             }
-            SetStage("等待 pen.dev 完成设备授权");
+            SetStage("账号已创建，正在返回设备授权页");
+            string authorizationResult = await chrome.CompleteDeviceAuthorizationAsync(device.VerificationUri, cancellation.Token);
+            AppendLog(authorizationResult);
+            SetStage("设备授权页已确认，正在获取 Pen 会话");
             var session = await auth.PollTokenAsync(device, SetStage, cancellation.Token);
+            AppendLog("Pen 设备授权成功，已取得桌面会话。");
             SetStage("正在保存 Pen 会话与账号记录");
             bool keptCurrent = penRunning();
-            var slot = store.ImportSession(session.Email, session.SessionToken, needsProfile ? accountPassword.Text : null);
+            var slot = store.ImportSession(session.Email, session.SessionToken, needsProfile ? registrationPassword : null);
             currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，可在“已记录账号”中快速切换。";
             AppendLog(keptCurrent ? "注册完成，新账号已归档；当前运行中的 Pen 会话保持不变。" : "注册完成，会话已写入并归档。");
-            stage.Text = "注册完成"; completed();
+            stage.Text = "注册完成"; completed(); PrepareNextCredentials();
         }
         catch (OperationCanceledException) { stage.Text = "已取消"; AppendLog("注册流程已取消。"); }
         catch (Exception e) { ShowError(e); }
@@ -197,7 +203,13 @@ internal sealed class RegistrationPage : WorkspacePage
         return new string(password);
     }
 
-    private static string GenerateDisplayName() => "Pen User " + Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
+    internal static string GenerateDisplayName() => "Pen User " + Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
+    private void PrepareNextCredentials()
+    {
+        displayName.Text = GenerateDisplayName();
+        accountPassword.Text = GeneratePassword();
+        AppendLog("已为下一次注册生成新的显示名称和账号密码。");
+    }
 
     private static ProductTextBox Field(string accessibleName, bool secret = false) => new() {
         Dock = DockStyle.Top, Height = 31, Font = Look.Font(9.25f),

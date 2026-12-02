@@ -333,25 +333,39 @@ internal static class Fixture
                 !TempMailHttp.IsTlsFailure(new HttpRequestException(HttpRequestError.ConnectionError, "connect", null, null)), "temp mail TLS fallback classification");
             logs.Add("PASS Temp mail domain discovery, admin mailbox creation, Bearer inbox and code extraction");
 
-            var authHandler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/device-code", StringComparison.Ordinal)
-                ? Json(HttpStatusCode.OK, "{\"deviceCode\":\"device-fixture\",\"userCode\":\"ABCD-EFGH\",\"verificationUriComplete\":\"/login/device?user_code=ABCD-EFGH\",\"expiresIn\":900,\"interval\":1}")
-                : Json(HttpStatusCode.OK, "{\"sessionToken\":\"fixture-session-token\",\"email\":\"registered@example.invalid\"}"));
+            int authPolls = 0;
+            var authHandler = new StubHandler(request =>
+            {
+                string path = request.RequestUri!.AbsolutePath;
+                if (path.EndsWith("/device-code", StringComparison.Ordinal))
+                    return Json(HttpStatusCode.OK, "{\"deviceCode\":\"device-fixture\",\"userCode\":\"ABCD-EFGH\",\"verificationUriComplete\":\"/login/device?user_code=ABCD-EFGH\",\"expiresIn\":900,\"interval\":1}");
+                int poll = Interlocked.Increment(ref authPolls);
+                return poll == 1
+                    ? Json(HttpStatusCode.BadRequest, "{\"error\":\"authorization_pending\"}")
+                    : Json(HttpStatusCode.OK, "{\"sessionToken\":\"fixture-session-token\",\"email\":\"registered@example.invalid\"}");
+            });
             using (var authHttp = new HttpClient(authHandler))
             {
                 var auth = new PenDeviceAuth(authHttp, PenDeviceAuth.DefaultBase, "00000000000000000000000000000000");
                 var device = auth.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
-                var session = auth.PollTokenAsync(device, null, CancellationToken.None).GetAwaiter().GetResult();
+                string progress = "";
+                var session = auth.PollTokenAsync(device, value => progress = value, CancellationToken.None).GetAwaiter().GetResult();
                 Check(device.VerificationUri.AbsoluteUri == "https://www.pen.dev/login/device?user_code=ABCD-EFGH" &&
-                    session.Email == "registered@example.invalid" && PenDeviceAuth.ComputeDeviceId("fixture-host").Length == 32, "device auth flow");
+                    session.Email == "registered@example.invalid" && progress.Contains("第 1 次", StringComparison.Ordinal) &&
+                    PenDeviceAuth.ComputeDeviceId("fixture-host").Length == 32, "device auth pending and completion flow");
             }
             Check(ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("input[type=submit]") &&
                 ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("submit.click()") &&
                 ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("InputEvent") &&
+                ChromeCdpClient.DeviceAuthorizationScript(true).Contains("target.click()") &&
+                ChromeCdpClient.DeviceAuthorizationScript(true).Contains("/login/device") &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("new-password") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
             var generatedPassword = RegistrationPage.GeneratePassword();
-            Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit), "generated password policy");
+            var generatedName = RegistrationPage.GenerateDisplayName();
+            Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit) &&
+                generatedName.StartsWith("Pen User ", StringComparison.Ordinal) && generatedName.Length == 15, "generated registration credentials");
             logs.Add("PASS Pen device authorization parsing, device ID and Chrome email/code scripts");
 
             var importedRoot = temp.CreateSubdirectory("imported").FullName;

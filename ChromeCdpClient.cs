@@ -112,6 +112,45 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         throw new TimeoutException("姓名和密码提交后账号创建没有完成。" + await PageStatusAsync(cancellationToken));
     }
 
+    internal async Task<string> CompleteDeviceAuthorizationAsync(Uri verificationUri, CancellationToken cancellationToken)
+    {
+        string marker = Guid.NewGuid().ToString("N");
+        await EvaluateAsync("window.__penAccountSwitcherNavigation=" + JsonSerializer.Serialize(marker), cancellationToken);
+        using (var navigate = await CommandAsync("Page.navigate", new { url = verificationUri.AbsoluteUri }, cancellationToken))
+            if (navigate.RootElement.TryGetProperty("error", out var error))
+                throw new InvalidOperationException("Chrome 返回设备授权页失败：" + error.GetRawText());
+        await WaitForAsync("window.__penAccountSwitcherNavigation!==" + JsonSerializer.Serialize(marker), TimeSpan.FromSeconds(15),
+            "设备授权页跳转", cancellationToken);
+
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30);
+        bool clicked = false;
+        DateTimeOffset? loginSeen = null;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            using var state = await EvaluateJsonAsync(DeviceAuthorizationScript(!clicked), cancellationToken);
+            var root = state.RootElement;
+            string action = root.TryGetProperty("action", out var item) ? item.GetString() ?? "waiting" : "waiting";
+            string label = root.TryGetProperty("label", out var labelItem) ? labelItem.GetString() ?? "" : "";
+            if (action == "complete") return "设备授权页已完成确认。";
+            if (action == "clicked")
+            {
+                clicked = true;
+                await Task.Delay(500, cancellationToken);
+                continue;
+            }
+            if (action == "login")
+            {
+                loginSeen ??= DateTimeOffset.UtcNow;
+                if (DateTimeOffset.UtcNow - loginSeen > TimeSpan.FromSeconds(5))
+                    throw new InvalidOperationException("账号已创建，但设备授权页重新要求登录。请检查 Chrome 中的账号状态。" + await PageStatusAsync(cancellationToken));
+            }
+            else loginSeen = null;
+            if (clicked && action == "waiting" && label.Length > 0) return "已点击设备授权按钮：" + label + "。";
+            await Task.Delay(350, cancellationToken);
+        }
+        throw new TimeoutException("账号已创建，但设备授权页没有完成确认。" + await PageStatusAsync(cancellationToken));
+    }
+
     internal static string EmailScript(string email) => "(async() => {" + InputSetter(EmailSelector, email) +
         "input.focus(); input._valueTracker?.setValue(''); input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:input.value}));" +
         "input.dispatchEvent(new Event('change',{bubbles:true})); await new Promise(resolve=>setTimeout(resolve,300));" +
@@ -147,6 +186,17 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "for(const [input,value] of [[name," + JsonSerializer.Serialize(displayName) + "],[password," + JsonSerializer.Serialize(password) + "]]){set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}" +
         "name.blur();password.blur();await new Promise(resolve=>setTimeout(resolve,180)); password.closest('form')?.requestSubmit(); return true; })()";
 
+    internal static string DeviceAuthorizationScript(bool click) =>
+        "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled;const path=location.pathname;" +
+        "const text=(document.body?.innerText||'').replace(/\\s+/g,' ').trim();" +
+        "if(path==='/login'||document.querySelector('#otp-email,input[type=email]'))return JSON.stringify({action:'login',url:location.href});" +
+        "if(/(device.{0,24}(authorized|connected|approved|complete|success)|authorization.{0,24}(complete|success)|设备.{0,16}(授权|连接).{0,12}(成功|完成)|已授权|可以关闭)/i.test(text))return JSON.stringify({action:'complete',url:location.href});" +
+        "if(!path.startsWith('/login/device'))return JSON.stringify({action:'complete',url:location.href});" +
+        "const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
+        "const target=controls.find(x=>/(authorize|approve|allow|confirm|connect|continue|授权|批准|允许|确认|连接|继续)/i.test((x.innerText||x.textContent||'').trim()));" +
+        (click ? "if(target){const label=(target.innerText||target.textContent||'').trim();target.click();return JSON.stringify({action:'clicked',label,url:location.href});}" : "") +
+        "return JSON.stringify({action:'waiting',label:target?(target.innerText||target.textContent||'').trim():'',url:location.href,text:text.slice(0,240)});})()";
+
     private static string InputSetter(string expression, string value) =>
         "const input=" + expression + "; if(!input) throw new Error('input not found');" +
         "const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(input," + JsonSerializer.Serialize(value) + ");" +
@@ -181,6 +231,18 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
                 : details.TryGetProperty("text", out var text) ? text.GetString() ?? details.GetRawText() : details.GetRawText();
             throw new InvalidOperationException("Chrome 页面自动填写失败：" + message);
         }
+    }
+
+    private async Task<JsonDocument> EvaluateJsonAsync(string expression, CancellationToken cancellationToken)
+    {
+        using var result = await CommandAsync("Runtime.evaluate", new { expression, returnByValue = true }, cancellationToken);
+        var body = result.RootElement.GetProperty("result");
+        if (body.TryGetProperty("exceptionDetails", out var details))
+            throw new InvalidOperationException("Chrome 页面状态读取失败：" + details.GetRawText());
+        var remote = body.GetProperty("result");
+        if (!remote.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("Chrome 没有返回设备授权页面状态。");
+        return JsonDocument.Parse(value.GetString()!);
     }
 
     private async Task<string> PageStatusAsync(CancellationToken cancellationToken)
