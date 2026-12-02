@@ -11,7 +11,12 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     private readonly ClientWebSocket socket = new();
     private Process? process;
     private string? profile;
+    private string? pendingEmail;
     private int nextId;
+
+    private const string VisibleElement = "x=>x.getClientRects().length>0&&!x.disabled";
+    private const string EmailSelector = "[...document.querySelectorAll('input')].find(x=>(" + VisibleElement + ")(x)&&(x.id==='otp-email'||x.type==='email'||x.autocomplete==='email'||/email/i.test(x.name||'')))";
+    private const string CodeSelector = "document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"], input[inputmode=\"numeric\"], input[maxlength=\"1\"]')";
 
     internal static string? FindChrome()
     {
@@ -43,13 +48,35 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     }
 
     internal async Task WaitForEmailAsync(CancellationToken cancellationToken) =>
-        await WaitForAsync("document.querySelector('#otp-email, input[type=email]')", TimeSpan.FromSeconds(45), "邮箱输入框", cancellationToken);
+        await WaitForAsync(EmailSelector, TimeSpan.FromSeconds(45), "邮箱输入框", cancellationToken);
 
-    internal async Task SubmitEmailAsync(string email, CancellationToken cancellationToken) =>
-        await EvaluateAsync(EmailScript(email), cancellationToken);
+    internal async Task SubmitEmailAsync(string email, CancellationToken cancellationToken)
+    {
+        pendingEmail = email;
+        await EvaluateAsync(PrepareEmailScript(), cancellationToken);
+        using (await CommandAsync("Input.insertText", new { text = email }, cancellationToken)) { }
+        await Task.Delay(250, cancellationToken);
+        await EvaluateAsync(SubmitEmailScript(email), cancellationToken);
+    }
 
-    internal async Task WaitForCodeAsync(CancellationToken cancellationToken) =>
-        await WaitForAsync("document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"], input[inputmode=\"numeric\"], input[maxlength=\"1\"]')", TimeSpan.FromSeconds(35), "验证码输入框", cancellationToken);
+    internal async Task WaitForCodeAsync(CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(50);
+        var retryAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        bool retried = false;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await EvaluateBooleanAsync(CodeSelector, cancellationToken)) return;
+            if (!retried && pendingEmail != null && DateTimeOffset.UtcNow >= retryAt &&
+                await EvaluateBooleanAsync(EmailSelector, cancellationToken))
+            {
+                retried = true;
+                await SubmitEmailAsync(pendingEmail, cancellationToken);
+            }
+            await Task.Delay(350, cancellationToken);
+        }
+        throw new TimeoutException("Chrome 页面等待验证码输入框超时。" + await PageStatusAsync(cancellationToken));
+    }
 
     internal async Task SubmitCodeAsync(string code, CancellationToken cancellationToken) =>
         await EvaluateAsync(CodeScript(code), cancellationToken);
@@ -61,7 +88,7 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"]')", cancellationToken)) return true;
-            bool codeVisible = await EvaluateBooleanAsync("document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"], input[inputmode=\"numeric\"], input[maxlength=\"1\"]')", cancellationToken);
+            bool codeVisible = await EvaluateBooleanAsync(CodeSelector, cancellationToken);
             if (!codeVisible)
             {
                 codeGone ??= DateTimeOffset.UtcNow;
@@ -85,8 +112,24 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         throw new TimeoutException("姓名和密码提交后账号创建没有完成。" + await PageStatusAsync(cancellationToken));
     }
 
-    internal static string EmailScript(string email) => "(async() => {" + InputSetter("document.querySelector('#otp-email, input[type=email]')", email) +
-        "await new Promise(resolve=>setTimeout(resolve,120)); const form=input.closest('form'); if(form) form.requestSubmit(); return true; })()";
+    internal static string EmailScript(string email) => "(async() => {" + InputSetter(EmailSelector, email) +
+        "input.focus(); input._valueTracker?.setValue(''); input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:input.value}));" +
+        "input.dispatchEvent(new Event('change',{bubbles:true})); await new Promise(resolve=>setTimeout(resolve,300));" +
+        SubmitEmailBody(email) + " })()";
+
+    private static string PrepareEmailScript() => "(()=>{const input=" + EmailSelector + ";if(!input)throw new Error('email input not found');" +
+        "input.focus();const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(input,'');" +
+        "input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()";
+
+    private static string SubmitEmailScript(string email) => "(()=>{const input=" + EmailSelector + ";if(!input)throw new Error('email input not found');" +
+        SubmitEmailBody(email) + "})()";
+
+    private static string SubmitEmailBody(string email) =>
+        "if(input.value!==" + JsonSerializer.Serialize(email) + ")throw new Error('email value was not entered');" +
+        "const form=input.closest('form'); const candidates=[...(form||document).querySelectorAll('button,input[type=submit]')].filter(x=>(" + VisibleElement + ")(x));" +
+        "const submit=candidates.find(x=>x.type==='submit')||candidates.find(x=>/^(继续|continue|登录|注册|下一步|next)$/i.test((x.innerText||x.value||'').trim()));" +
+        "if(submit){submit.click();return {method:'click',label:(submit.innerText||submit.value||'').trim()};}" +
+        "if(form){form.requestSubmit();return {method:'requestSubmit'};} throw new Error('email submit control not found');";
 
     internal static string CodeScript(string code)
     {
@@ -131,12 +174,18 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         using var result = await CommandAsync("Runtime.evaluate", new { expression, awaitPromise = true, returnByValue = true }, cancellationToken);
         if (result.RootElement.TryGetProperty("error", out var error)) throw new InvalidOperationException("Chrome 调试命令失败：" + error.GetRawText());
         var body = result.RootElement.GetProperty("result");
-        if (body.TryGetProperty("exceptionDetails", out _)) throw new InvalidOperationException("Chrome 页面自动填写失败，请在浏览器中检查页面状态。");
+        if (body.TryGetProperty("exceptionDetails", out var details))
+        {
+            string message = details.TryGetProperty("exception", out var exception) && exception.TryGetProperty("description", out var description)
+                ? description.GetString() ?? details.GetRawText()
+                : details.TryGetProperty("text", out var text) ? text.GetString() ?? details.GetRawText() : details.GetRawText();
+            throw new InvalidOperationException("Chrome 页面自动填写失败：" + message);
+        }
     }
 
     private async Task<string> PageStatusAsync(CancellationToken cancellationToken)
     {
-        const string expression = "JSON.stringify({url:location.href,heading:document.querySelector('h1')?.innerText||'',error:[...document.querySelectorAll('[role=alert],.text-red-600')].map(x=>x.innerText).filter(Boolean).join(' | ')})";
+        const string expression = "JSON.stringify({url:location.href,heading:document.querySelector('h1')?.innerText||'',error:[...document.querySelectorAll('[role=alert],.text-red-600')].map(x=>x.innerText).filter(Boolean).join(' | '),inputs:[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0).map(x=>({type:x.type,id:x.id,name:x.name,autocomplete:x.autocomplete,valueLength:x.value.length})),buttons:[...document.querySelectorAll('button')].filter(x=>x.getClientRects().length>0).map(x=>(x.innerText||'').trim()).filter(Boolean)})";
         using var result = await CommandAsync("Runtime.evaluate", new { expression, returnByValue = true }, cancellationToken);
         var remote = result.RootElement.GetProperty("result").GetProperty("result");
         return remote.TryGetProperty("value", out var value) ? " 页面状态：" + value.GetString() : "";

@@ -342,8 +342,9 @@ internal static class Fixture
                 Check(device.VerificationUri.AbsoluteUri == "https://www.pen.dev/login/device?user_code=ABCD-EFGH" &&
                     session.Email == "registered@example.invalid" && PenDeviceAuth.ComputeDeviceId("fixture-host").Length == 32, "device auth flow");
             }
-            Check(ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("#otp-email") &&
-                ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("setTimeout") &&
+            Check(ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("input[type=submit]") &&
+                ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("submit.click()") &&
+                ChromeCdpClient.EmailScript("mail+test@example.invalid").Contains("InputEvent") &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("new-password") &&
                 ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
