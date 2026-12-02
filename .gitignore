@@ -1,0 +1,15 @@
+# build output
+bin/
+obj/
+dist/
+*.user
+.vs/
+
+# runtime data (never commit: contains login sessions)
+.pendev-account-switcher/
+*.local.json
+
+# OS cruft
+Thumbs.db
+Desktop.ini
+.DS_Store
