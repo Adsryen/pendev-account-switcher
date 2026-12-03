@@ -15,6 +15,7 @@ internal sealed class RegistrationPage : WorkspacePage
     private readonly CheckBox randomDomain = new() {
         AutoSize = true, Text = "每次注册随机使用一个邮箱后缀", AccessibleName = "随机邮箱后缀", Margin = new Padding(0, 2, 0, 0) };
     private readonly ProductToggle headless = new() { Text = "无头运行 Chrome（后台自动完成注册）", AccessibleName = "无头 Chrome", Margin = new Padding(0, 2, 0, 0), Checked = true };
+    private readonly ProductStepper accountCount = new() { Minimum = 1, Maximum = 20, Value = 1, AccessibleName = "注册账号数量" };
     private readonly Label mailHint = Caption("填写兼容 cloudflare_temp_email 的部署地址，密钥会由 Windows 当前用户加密保存。"),
         stage = Caption("尚未开始", 10, true), result = Caption("完成后将会话和登录密码加入账号库；Pen 已关闭时会直接成为当前会话。"),
         chromeHint = Caption("使用本机 Chrome 与独立临时配置。"),
@@ -25,9 +26,10 @@ internal sealed class RegistrationPage : WorkspacePage
     private CancellationTokenSource? cancellation;
     private ChromeCdpClient? chrome;
     internal bool NeedsShutdown => cancellation != null;
+    internal bool RegistrationRunning => cancellation != null;
 
     internal RegistrationPage(ProfileStore store, Func<bool> penRunning, Action completed)
-        : base("自动注册", "使用可配置的临时邮箱和 Chrome，完成一次 pen.dev 设备登录并归档账号。")
+        : base("自动注册", "使用可配置的临时邮箱和 Chrome，批量完成 pen.dev 设备登录并逐个归档账号。")
     {
         this.store = store; this.penRunning = penRunning; this.completed = completed;
         var mail = Section("临时邮箱", "mail", "Temp");
@@ -42,8 +44,14 @@ internal sealed class RegistrationPage : WorkspacePage
         Append(mail, randomDomain, 8);
         Append(mail, Row(refresh, save), 4);
 
-        var browser = Section("Chrome 注册", "register", "单次");
-        Append(browser, chromeHint, 6); Append(browser, headless, 8); Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, Frame(currentEmail), 8);
+        var browser = Section("Chrome 注册", "register", "批量");
+        Append(browser, chromeHint, 6);
+        var options = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72)); options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+        headless.Dock = DockStyle.Top; headless.Margin = new Padding(0, 10, 8, 0);
+        var countPanel = Labeled("注册账号数量", accountCount); countPanel.Margin = Padding.Empty;
+        options.Controls.Add(headless, 0, 0); options.Controls.Add(countPanel, 1, 0); Append(browser, options, 8);
+        Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, Frame(currentEmail), 8);
         var account = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
         account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45)); account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
         var namePanel = Labeled("显示名称", displayName); var passwordPanel = Labeled("账号密码", accountPassword);
@@ -82,12 +90,14 @@ internal sealed class RegistrationPage : WorkspacePage
             if (config.Domain != null) { domains.Items.Add(config.Domain); domains.Text = config.Domain; }
             randomDomain.Checked = config.RandomDomain;
             headless.Checked = config.Headless;
+            accountCount.Value = Math.Clamp(config.AccountCount, accountCount.Minimum, accountCount.Maximum);
             UpdateChromeHint();
         }
         catch (Exception e) { AppendLog("配置读取失败：" + e.Message); }
     }
 
-    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text, randomDomain.Checked, headless.Checked);
+    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text,
+        randomDomain.Checked, headless.Checked, accountCount.Value);
 
     private void UpdateChromeHint() => chromeHint.Text = headless.Checked
         ? "Chrome 将在后台无头运行，注册过程由程序自动完成。"
@@ -120,59 +130,102 @@ internal sealed class RegistrationPage : WorkspacePage
     private async Task Register()
     {
         if (cancellation != null) return;
+        int completedCount = 0;
         try
         {
             var config = SaveSettings(false);
-            string registrationName = displayName.Text.Trim();
-            string registrationPassword = accountPassword.Text;
             if (!config.RandomDomain && string.IsNullOrWhiteSpace(config.Domain)) throw new ArgumentException("请选择或填写邮箱域名。");
-            if (registrationName.Length is < 1 or > 50) throw new ArgumentException("显示名称需要 1 至 50 个字符。");
-            if (registrationPassword.Length is < 8 or > 256 || !registrationPassword.Any(char.IsUpper) || !registrationPassword.Any(char.IsLower) || !registrationPassword.Any(char.IsDigit))
-                throw new ArgumentException("账号密码至少 8 个字符，并包含大写字母、小写字母和数字。");
             cancellation = new CancellationTokenSource(); SetBusy(true, true); log.Clear(); currentEmail.Text = "正在创建…";
             using var mailHttp = TempMailHttp.CreateClient(TimeSpan.FromSeconds(40));
             using var penHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
             var mail = new TempMailClient(mailHttp, config);
+            IReadOnlyList<string>? candidates = null;
             if (config.RandomDomain)
             {
                 SetStage("正在获取邮箱后缀候选");
                 var found = await mail.LoadDomainsAsync(cancellation.Token);
-                var candidates = found.Count > 0 ? found : DomainCandidates(config.Domain);
+                candidates = found.Count > 0 ? found : DomainCandidates(config.Domain);
                 if (candidates.Count == 0) throw new InvalidOperationException("临时邮箱服务没有返回可用的邮箱后缀。");
-                string selected = candidates[RandomNumberGenerator.GetInt32(candidates.Count)];
-                ReplaceDomains(candidates, selected);
-                config = config with { Domain = selected };
-                AppendLog($"本次随机使用邮箱后缀：{selected}");
+                ReplaceDomains(candidates, domains.Text);
             }
-            SetStage("正在创建临时邮箱");
-            var mailbox = await mail.CreateMailboxAsync(config.Domain!, cancellation.Token);
-            currentEmail.Text = mailbox.Address; AppendLog("邮箱已创建：" + mailbox.Address);
+            for (int index = 1; index <= config.AccountCount; index++)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (index > 1)
+                {
+                    displayName.Text = GenerateDisplayName();
+                    accountPassword.Text = GeneratePassword();
+                }
+                string registrationName = displayName.Text.Trim();
+                string registrationPassword = accountPassword.Text;
+                ValidateCredentials(registrationName, registrationPassword);
+                AppendLog($"开始注册第 {index}/{config.AccountCount} 个账号。");
+                await RegisterOneAsync(config, candidates, mail, penHttp, index, config.AccountCount, registrationName, registrationPassword, cancellation.Token);
+                completedCount++;
+                completed();
+                AppendLog($"第 {index}/{config.AccountCount} 个账号已保存。");
+            }
+            stage.Text = config.AccountCount == 1 ? "注册完成" : $"批量注册完成（{completedCount}/{config.AccountCount}）";
+            result.Text = $"本次已保存 {completedCount} 个账号，可在账号库中快速切换。";
+            AppendLog($"批量注册完成，共保存 {completedCount} 个账号。");
+            PrepareNextCredentials();
+        }
+        catch (OperationCanceledException) { stage.Text = "已取消"; AppendLog($"注册流程已取消，已保存 {completedCount} 个账号。"); }
+        catch (Exception e)
+        {
+            var detail = completedCount > 0 ? new InvalidOperationException($"后续账号注册中止，前面 {completedCount} 个账号已经保存。{e.Message}", e) : e;
+            ShowError(detail);
+        }
+        finally
+        {
+            if (chrome != null) { await chrome.DisposeAsync(); chrome = null; }
+            cancellation?.Dispose(); cancellation = null; SetBusy(false, true);
+        }
+    }
 
-            var auth = new PenDeviceAuth(penHttp);
-            SetStage("正在申请 Pen 设备登录码");
-            var device = await auth.StartAsync(cancellation.Token);
-            AppendLog(config.Headless ? "设备码已创建，正在后台启动 Chrome。" : "设备码已创建，正在打开 Chrome。");
-            chrome = new ChromeCdpClient();
-            await chrome.StartAsync(device.VerificationUri, config.Headless, cancellation.Token);
-            await chrome.WaitForEmailAsync(cancellation.Token);
-            var knownMessages = (await mail.GetMessagesAsync(mailbox, cancellation.Token))
+    private async Task RegisterOneAsync(RegistrationConfig config, IReadOnlyList<string>? candidates, TempMailClient mail, HttpClient penHttp,
+        int index, int total, string registrationName, string registrationPassword, CancellationToken cancellationToken)
+    {
+        void Progress(string value) => SetStage(total > 1 ? $"第 {index}/{total} 个账号：{value}" : value);
+        var accountConfig = config;
+        if (config.RandomDomain)
+        {
+            string selected = candidates![RandomNumberGenerator.GetInt32(candidates.Count)];
+            ReplaceDomains(candidates, selected);
+            accountConfig = config with { Domain = selected };
+            AppendLog($"第 {index}/{total} 个账号随机使用邮箱后缀：{selected}");
+        }
+        Progress("正在创建临时邮箱");
+        var mailbox = await mail.CreateMailboxAsync(accountConfig.Domain!, cancellationToken);
+        currentEmail.Text = mailbox.Address; AppendLog("邮箱已创建：" + mailbox.Address);
+
+        var auth = new PenDeviceAuth(penHttp);
+        Progress("正在申请 Pen 设备登录码");
+        var device = await auth.StartAsync(cancellationToken);
+        AppendLog(config.Headless ? "设备码已创建，正在后台启动 Chrome。" : "设备码已创建，正在打开 Chrome。");
+        chrome = new ChromeCdpClient();
+        try
+        {
+            await chrome.StartAsync(device.VerificationUri, config.Headless, cancellationToken);
+            await chrome.WaitForEmailAsync(cancellationToken);
+            var knownMessages = (await mail.GetMessagesAsync(mailbox, cancellationToken))
                 .Select(TempMailClient.MessageKey).ToHashSet(StringComparer.Ordinal);
-            await chrome.SubmitEmailAsync(mailbox.Address, cancellation.Token);
-            SetStage("正在确认验证码页面");
-            await chrome.WaitForCodeAsync(cancellation.Token);
+            await chrome.SubmitEmailAsync(mailbox.Address, cancellationToken);
+            Progress("正在确认验证码页面");
+            await chrome.WaitForCodeAsync(cancellationToken);
             VerificationCodeResult codeResult = VerificationCodeResult.Expired;
             for (int attempt = 1; attempt <= 3 && codeResult == VerificationCodeResult.Expired; attempt++)
             {
-                SetStage(attempt == 1 ? "等待临时邮箱验证码" : $"等待第 {attempt} 个新验证码");
-                var code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), SetStage, cancellation.Token, knownMessages);
+                Progress(attempt == 1 ? "等待临时邮箱验证码" : $"等待第 {attempt} 个新验证码");
+                var code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), Progress, cancellationToken, knownMessages);
                 AppendLog($"已收到第 {attempt} 个验证码，正在填写 Chrome 页面。");
-                await chrome.SubmitCodeAsync(code, cancellation.Token);
-                SetStage("正在确认验证码结果");
-                codeResult = await chrome.WaitForCodeResultAsync(cancellation.Token);
+                await chrome.SubmitCodeAsync(code, cancellationToken);
+                Progress("正在确认验证码结果");
+                codeResult = await chrome.WaitForCodeResultAsync(cancellationToken);
                 if (codeResult == VerificationCodeResult.Expired && attempt < 3)
                 {
-                    SetStage("验证码已失效，正在请求新的验证码");
-                    await chrome.RequestNewCodeAsync(cancellation.Token);
+                    Progress("验证码已失效，正在请求新的验证码");
+                    await chrome.RequestNewCodeAsync(cancellationToken);
                 }
             }
             if (codeResult == VerificationCodeResult.Expired) throw new InvalidOperationException("连续三次验证码均已失效，请重新开始注册。");
@@ -180,38 +233,42 @@ internal sealed class RegistrationPage : WorkspacePage
             bool profileSubmitted = false;
             if (needsProfile)
             {
-                SetStage("正在复检账号创建页面");
-                needsProfile = await chrome.ConfirmProfileRequirementAsync(cancellation.Token);
+                Progress("正在复检账号创建页面");
+                needsProfile = await chrome.ConfirmProfileRequirementAsync(cancellationToken);
                 if (!needsProfile) AppendLog("复检确认账号已创建，直接进入设备授权确认。");
             }
             if (needsProfile)
             {
-                SetStage("正在填写姓名并设置账号密码");
-                profileSubmitted = await chrome.SubmitProfileAsync(registrationName, registrationPassword, cancellation.Token);
+                Progress("正在填写姓名并设置账号密码");
+                profileSubmitted = await chrome.SubmitProfileAsync(registrationName, registrationPassword, cancellationToken);
                 AppendLog(profileSubmitted
                     ? "姓名和账号密码已提交。"
                     : "资料填写期间账号已自动创建，继续设备授权确认。");
             }
-            SetStage("账号已创建，正在返回设备授权页");
-            string authorizationResult = await chrome.CompleteDeviceAuthorizationAsync(device.VerificationUri, cancellation.Token);
+            Progress("账号已创建，正在返回设备授权页");
+            string authorizationResult = await chrome.CompleteDeviceAuthorizationAsync(device.VerificationUri, cancellationToken);
             AppendLog(authorizationResult);
-            SetStage("设备授权页已确认，正在获取 Pen 会话");
-            var session = await auth.PollTokenAsync(device, SetStage, cancellation.Token);
+            Progress("设备授权页已确认，正在获取 Pen 会话");
+            var session = await auth.PollTokenAsync(device, Progress, cancellationToken);
             AppendLog("Pen 设备授权成功，已取得桌面会话。");
-            SetStage("正在保存 Pen 会话与账号记录");
+            Progress("正在保存 Pen 会话与账号记录");
             bool keptCurrent = penRunning();
             var slot = store.ImportSession(session.Email, session.SessionToken, profileSubmitted ? registrationPassword : null);
-            currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，可在账号库中快速切换。";
-            AppendLog(keptCurrent ? "注册完成，新账号已归档；当前运行中的 Pen 会话保持不变。" : "注册完成，会话已写入并归档。");
-            stage.Text = "注册完成"; completed(); PrepareNextCredentials();
+            currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，正在继续本次批量任务。";
+            AppendLog(keptCurrent ? "账号已归档；当前运行中的 Pen 会话保持不变。" : "账号会话已写入并归档。");
         }
-        catch (OperationCanceledException) { stage.Text = "已取消"; AppendLog("注册流程已取消。"); }
-        catch (Exception e) { ShowError(e); }
         finally
         {
             if (chrome != null) { await chrome.DisposeAsync(); chrome = null; }
-            cancellation?.Dispose(); cancellation = null; SetBusy(false, true);
         }
+    }
+
+    private static void ValidateCredentials(string registrationName, string registrationPassword)
+    {
+        if (registrationName.Length is < 1 or > 50) throw new ArgumentException("显示名称需要 1 至 50 个字符。");
+        if (registrationPassword.Length is < 8 or > 256 || !registrationPassword.Any(char.IsUpper) ||
+            !registrationPassword.Any(char.IsLower) || !registrationPassword.Any(char.IsDigit))
+            throw new ArgumentException("账号密码至少 8 个字符，并包含大写字母、小写字母和数字。");
     }
 
     private void SetStage(string value) { if (InvokeRequired) BeginInvoke(() => SetStage(value)); else { stage.Text = value; AppendLog(value); } }
@@ -226,7 +283,7 @@ internal sealed class RegistrationPage : WorkspacePage
     {
         refresh.Enabled = !value; save.Enabled = !value; start.Enabled = !value; cancel.Enabled = value && registration;
         apiBase.Enabled = !value; adminKey.Enabled = !value; sitePassword.Enabled = !value; domains.Enabled = !value; randomDomain.Enabled = !value;
-        displayName.Enabled = !value; accountPassword.Enabled = !value; generatePassword.Enabled = !value; headless.Enabled = !value;
+        displayName.Enabled = !value; accountPassword.Enabled = !value; generatePassword.Enabled = !value; headless.Enabled = !value; accountCount.Enabled = !value;
         copyPassword.Enabled = accountPassword.TextLength > 0; showPassword.Enabled = accountPassword.TextLength > 0;
     }
 

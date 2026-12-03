@@ -73,12 +73,15 @@ internal static class Look
 internal sealed class ActionButton : Button
 {
     private static readonly Font ButtonFont = Look.Font(9.25f);
+    private static readonly Font BadgeFont = Look.Font(7.5f, true);
     private readonly string glyph;
+    private string badgeText = "";
     internal Color Fill { get; set; } = Color.White;
     internal Color Ink { get; set; } = Look.Ink;
     internal Color? Stroke { get; set; } = Look.Edge;
     internal bool SelectedTab { get; set; }
     internal bool AlignLeft { get; set; }
+    internal string BadgeText { get => badgeText; set { badgeText = value ?? ""; Invalidate(); } }
     private bool over;
     internal ActionButton(string text, string glyph = "")
     {
@@ -102,8 +105,88 @@ internal sealed class ActionButton : Button
         int tw = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         int left = AlignLeft ? this.U(13) : Math.Max(this.U(3), (Width - icon - gap - tw) / 2);
         if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), SelectedTab ? Look.Purple : ink);
-        Look.Text(g, Text, Font, ink, new(left + icon + gap, 0, Math.Max(1, Width - left - icon - gap - this.U(3)), Height));
+        int badgeWidth = 0;
+        if (AlignLeft && BadgeText.Length > 0)
+        {
+            badgeWidth = TextRenderer.MeasureText(BadgeText, BadgeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + this.U(12);
+            var badge = new Rectangle(Width - badgeWidth - this.U(10), (Height - this.U(20)) / 2, badgeWidth, this.U(20));
+            Look.Surface(g, badge, badge.Height / 2f, Color.FromArgb(229, 245, 237));
+            Look.Text(g, BadgeText, BadgeFont, Look.Green, badge, true);
+        }
+        Look.Text(g, Text, Font, ink, new(left + icon + gap, 0, Math.Max(1, Width - left - icon - gap - badgeWidth - this.U(8)), Height));
         if (Focused && ShowFocusCues) { var f = r; f.Inflate(-this.U(3), -this.U(3)); ControlPaint.DrawFocusRectangle(g, f, ink, fill); }
+    }
+}
+
+internal sealed class ProductStepper : Control
+{
+    private static readonly Font ValueFont = Look.Font(9.25f, true);
+    private int minimum = 1, maximum = 20, value = 1, hoverPart;
+    internal event EventHandler? ValueChanged;
+    internal int Minimum { get => minimum; set { minimum = value; Value = this.value; } }
+    internal int Maximum { get => maximum; set { maximum = value; Value = this.value; } }
+    internal int Value
+    {
+        get => value;
+        set
+        {
+            int next = Math.Clamp(value, Minimum, Maximum);
+            if (this.value == next) return;
+            this.value = next; UpdateAccessibleValue(); Invalidate(); ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    internal ProductStepper()
+    {
+        Size = new Size(142, 34); MinimumSize = Size; MaximumSize = Size; Dock = DockStyle.Left;
+        BackColor = Color.White; ForeColor = Look.Ink; Cursor = Cursors.Hand; TabStop = true; AccessibleRole = AccessibleRole.SpinButton;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        UpdateAccessibleValue();
+    }
+
+    private void UpdateAccessibleValue() => AccessibleDescription = $"当前 {Value}，范围 {Minimum} 至 {Maximum}";
+    private void Step(int delta) { if (Enabled) Value += delta; }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e); int next = e.X < Width / 3 ? -1 : e.X >= Width * 2 / 3 ? 1 : 0;
+        if (hoverPart != next) { hoverPart = next; Invalidate(); }
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hoverPart = 0; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e); Focus();
+        if (e.Button == MouseButtons.Left) Step(e.X < Width / 3 ? -1 : e.X >= Width * 2 / 3 ? 1 : 0);
+    }
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Step(Math.Sign(e.Delta)); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode is Keys.Up or Keys.Right) { Step(1); e.Handled = true; }
+        else if (e.KeyCode is Keys.Down or Keys.Left) { Step(-1); e.Handled = true; }
+        base.OnKeyDown(e);
+    }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Appearance.Fill(Parent?.BackColor ?? Look.Canvas));
+        var rect = ClientRectangle; rect.Inflate(-1, -1); Look.Surface(g, rect, this.U(9), Color.White, Look.Edge);
+        int third = Width / 3;
+        if (Enabled && hoverPart != 0)
+        {
+            var hover = hoverPart < 0 ? new Rectangle(2, 2, third - 2, Height - 4) : new Rectangle(third * 2, 2, Width - third * 2 - 2, Height - 4);
+            Look.Surface(g, hover, this.U(8), Look.Lilac);
+        }
+        using var line = new Pen(Appearance.Fill(Look.Edge));
+        g.DrawLine(line, third, this.U(7), third, Height - this.U(7));
+        g.DrawLine(line, third * 2, this.U(7), third * 2, Height - this.U(7));
+        var tone = Enabled ? Look.Purple : Look.Muted;
+        using var symbol = new Pen(Appearance.Ink(tone), 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        int y = Height / 2, leftCenter = third / 2, rightCenter = third * 2 + (Width - third * 2) / 2, radius = this.U(5);
+        g.DrawLine(symbol, leftCenter - radius, y, leftCenter + radius, y);
+        g.DrawLine(symbol, rightCenter - radius, y, rightCenter + radius, y); g.DrawLine(symbol, rightCenter, y - radius, rightCenter, y + radius);
+        Look.Text(g, Value.ToString(), ValueFont, Enabled ? Look.Ink : Look.Muted, new(third, 0, third, Height), true);
+        if (Focused && ShowFocusCues) { var focus = rect; focus.Inflate(-this.U(3), -this.U(3)); ControlPaint.DrawFocusRectangle(g, focus); }
     }
 }
 

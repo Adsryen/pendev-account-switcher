@@ -5,7 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.0.2</Version>
+    <Version>0.0.3</Version>
     <ApplicationIcon>assets/pen.ico</ApplicationIcon>
     <Authors>Adsryen</Authors>
     <RepositoryUrl>https://github.com/Adsryen/pendev-account-switcher</RepositoryUrl>

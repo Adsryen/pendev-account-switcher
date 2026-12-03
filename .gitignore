@@ -17,10 +17,9 @@ Desktop.ini
 # local verification reports may contain machine paths
 /verification/
 
-# Local editor instructions and fixture preview
+# Local editor instructions
 /AGENTS.md
 /.trae/
-/docs/account-library.png
 
 # Private Pen session files and local environment
 session-desktop.json

@@ -28,7 +28,9 @@ internal sealed class McpPage : WorkspacePage
     private Task change = Task.CompletedTask;
     private bool applyingSettings, updatingAddress;
     internal bool NeedsShutdown => service != null || !change.IsCompleted;
+    internal bool ProxyRunning => service != null;
     internal string ProxyStatus => status.Text;
+    internal event Action<bool>? ProxyRunningChanged;
 
     internal McpPage(Func<LocalMcpConfig> detect, Action<string> copy, string? settingsFile = null)
         : base("MCP 连接", "复制桌面客户端的配置，或通过 HTTP 连接本机的 Pen。")
@@ -312,6 +314,7 @@ internal sealed class McpPage : WorkspacePage
             toggle.Enabled = true;
             UpdateTokenControls();
             toggle.Text = service == null ? "启动代理" : "停止代理";
+            ProxyRunningChanged?.Invoke(service != null);
         }
     }
     internal async Task StartAutomatically()
@@ -326,7 +329,11 @@ internal sealed class McpPage : WorkspacePage
     {
         var active = service;
         service = null;
-        if (active != null) await active.DisposeAsync();
+        if (active != null)
+        {
+            ProxyRunningChanged?.Invoke(false);
+            await active.DisposeAsync();
+        }
     }
     internal async Task Shutdown() { await change; await Stop(); }
 

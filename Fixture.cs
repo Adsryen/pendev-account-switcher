@@ -77,18 +77,21 @@ internal static class Fixture
             var uiLive = Path.Combine(uiRoot, Modern);
             var windowFile = Path.Combine(temp.FullName, "window.json");
             var uiMcpFile = Path.Combine(temp.FullName, "ui-mcp-proxy.json");
+            var uiPoolFile = Path.Combine(temp.FullName, "ui-account-pool.json");
             File.WriteAllText(uiLive, A);
             int launched = 0;
             int uiUsageCalls = 0;
             using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile,
                 usageLoader: (_, _) => { uiUsageCalls++; return Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5)); },
-                mcpProxySettingsFile: uiMcpFile))
+                mcpProxySettingsFile: uiMcpFile, accountPoolSettingsFile: uiPoolFile))
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
                 var components = Descendants(form).ToList();
                 Check(components.OfType<Button>().Count(x => x.Text == "账号库") == 1 &&
                     components.OfType<Button>().All(x => x.Text != "已记录账号"), "single account navigation entry");
+                Check(SwitcherForm.McpBadge(true, false) == "启动中" && SwitcherForm.McpBadge(false, true) == "运行中" &&
+                    SwitcherForm.McpBadge(false, false) == "", "MCP sidebar badge states");
                 logs.Add("PASS single account library navigation entry");
                 var nav = components.OfType<Button>().Single(x => x.Text == "MCP");
                 nav.PerformClick();
@@ -171,15 +174,33 @@ internal static class Fixture
                 Check(Descendants(registration).OfType<Button>().Any(b => b.Text == "开始注册"), "registration start control");
                 Check(Descendants(registration).OfType<CheckBox>().Any(c => c.AccessibleName == "随机邮箱后缀"), "random domain control");
                 Check(Descendants(registration).OfType<ProductToggle>().Single(c => c.AccessibleName == "无头 Chrome").Checked, "headless Chrome default");
+                var registrationCount = Descendants(registration).OfType<ProductStepper>().Single(c => c.AccessibleName == "注册账号数量");
+                Check(registrationCount.Minimum == 1 && registrationCount.Maximum == 20, "registration account count range");
                 Check(wideDomainWidth > narrowDomainWidth, $"adaptive domain field width {narrowDomainWidth}->{wideDomainWidth}");
                 Check(domainCombo.DropDownWidth >= domainCombo.Width, $"adaptive domain list width {domainCombo.DropDownWidth}/{domainCombo.Width}");
                 Check(Descendants(registration).OfType<ProductTextBox>().Count() >= 6, "registration text controls");
-                logs.Add("PASS inline registration page, adaptive domain candidates and random suffix option");
+                var runningField = typeof(RegistrationPage).GetField("cancellation", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                using (var simulatedRegistration = new CancellationTokenSource())
+                {
+                    runningField.SetValue(registration, simulatedRegistration);
+                    components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
+                    Check(registration.RegistrationRunning && !simulatedRegistration.IsCancellationRequested && !registration.Visible,
+                        "registration continues while another tab is active");
+                    registrationNav.PerformClick();
+                    Check(ReferenceEquals(registration, Descendants(form).OfType<RegistrationPage>().Single()) && registration.RegistrationRunning,
+                        "running registration page reused after tab switch");
+                    runningField.SetValue(registration, null);
+                }
+                logs.Add("PASS batch count control and registration task survives tab navigation");
                 components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
                 var deck = Descendants(form).OfType<AccountCard>().ToList();
                 Check(deck.Count == 2, "UI startup");
                 Check(deck.All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"), "account card MCP usage");
+                var autoPool = Descendants(form).OfType<ProductToggle>().Single(toggle => toggle.AccessibleName == "MCP 用满自动切换账号");
+                autoPool.Checked = true;
+                Check(AccountPoolSettings.Load(uiPoolFile).AutoSwitchWhenExhausted, "account pool auto-switch setting");
+                autoPool.Checked = false;
                 int usageBeforeRefresh = uiUsageCalls;
                 components.OfType<Button>().Single(x => x.Text == "刷新用量").PerformClick();
                 Application.DoEvents();
@@ -200,13 +221,40 @@ internal static class Fixture
             var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException("window placement was not saved on close");
             Check(savedWindow is { Width: >= 750, Height: >= 500 }, "window placement dimensions");
             using (var restored = new SwitcherForm(uiStore, () => false, () => { }, windowPlacementFile: windowFile,
-                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable), mcpProxySettingsFile: uiMcpFile))
+                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable), mcpProxySettingsFile: uiMcpFile,
+                accountPoolSettingsFile: uiPoolFile))
                 Check(restored.StartPosition == FormStartPosition.Manual && restored.Bounds.Size == savedWindow.Bounds.Size, "window placement was not restored");
             var area = Screen.PrimaryScreen!.WorkingArea;
             var normalized = WindowPlacementStore.Normalize(new WindowPlacement(1, -50000, -50000, 120, 100, true), new Size(750, 500), [area], area);
             Check(normalized.Width >= 750 && normalized.Height >= 500 && area.IntersectsWith(normalized.Bounds) && normalized.Maximized, "window placement normalization");
             logs.Add("PASS window size, position and maximized state persistence with off-screen recovery");
             logs.Add("PASS WinForms selection, switch-and-launch and previous-account buttons (fixture launcher)");
+            var poolState = uiStore.Read();
+            var poolUsage = new Dictionary<Guid, McpUsageDisplay> {
+                [poolState.Active] = new(McpUsageState.Available, 5, 5),
+                [uiB.Id] = new(McpUsageState.Available, 1, 5)
+            };
+            Check(SwitcherForm.IsExhausted(poolUsage[poolState.Active]) && SwitcherForm.SelectPoolTarget(poolState, poolUsage) == uiB.Id,
+                "account pool target selection");
+            AccountPoolSettings.Save(new(true), uiPoolFile);
+            int poolLaunches = 0;
+            using (var poolForm = new SwitcherForm(uiStore, () => false, () => poolLaunches++, closePen: () => Task.FromResult(true),
+                windowPlacementFile: Path.Combine(temp.FullName, "pool-window.json"),
+                usageLoader: (id, _) => Task.FromResult(id == poolState.Active
+                    ? new McpUsageDisplay(McpUsageState.Available, 5, 5)
+                    : new McpUsageDisplay(McpUsageState.Available, 1, 5)),
+                mcpProxySettingsFile: uiMcpFile, accountPoolSettingsFile: uiPoolFile))
+            {
+                poolForm.Opacity = 0; poolForm.ShowInTaskbar = false; poolForm.Show();
+                for (int attempt = 0; attempt < 50 && uiStore.Read().Active == poolState.Active; attempt++)
+                {
+                    Application.DoEvents(); Thread.Sleep(10);
+                }
+                Check(uiStore.Read().Active == uiB.Id && poolLaunches == 1, "automatic account pool switch");
+                poolForm.Close();
+            }
+            AccountPoolSettings.Save(new(false), uiPoolFile);
+            logs.Add("PASS account pool setting, exhausted usage detection and automatic switch");
             var historyRoot = temp.CreateSubdirectory("history").FullName;
             var history = new ProfileStore(historyRoot, () => false);
             var activeFile = Path.Combine(historyRoot, Modern);
@@ -404,14 +452,16 @@ internal static class Fixture
                 !logSample.Display.Contains(stableToken), "proxy request log formatting");
             logs.Add("PASS MCP proxy settings, protected stable token, rotation source and startup toggle");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
-            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true);
+            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true, 7);
             RegistrationSettings.Save(registrationConfig, registrationFile);
             var loadedRegistration = RegistrationSettings.Load(registrationFile);
             Check(loadedRegistration.ApiBase == "https://mail.example.invalid" && loadedRegistration.Domain == "mail.example.invalid" &&
-                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture" && loadedRegistration.RandomDomain && loadedRegistration.Headless,
+                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture" && loadedRegistration.RandomDomain &&
+                loadedRegistration.Headless && loadedRegistration.AccountCount == 7,
                 "registration config round trip");
+            Check(RegistrationSettings.Normalize(registrationConfig with { AccountCount = 99 }).AccountCount == 50, "registration count normalization");
             Check(!File.ReadAllText(registrationFile).Contains("admin-fixture") && !File.ReadAllText(registrationFile).Contains("site-fixture"), "registration secrets plaintext");
-            logs.Add("PASS registration settings normalization and DPAPI secret storage");
+            logs.Add("PASS registration settings, batch count normalization and DPAPI secret storage");
 
             var mailHandler = new StubHandler(request =>
             {

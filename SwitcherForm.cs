@@ -26,11 +26,14 @@ internal sealed class SwitcherForm : Form
     private readonly Label shortcut = LabelOf(8);
     private readonly Label searchHint = LabelOf(9.5f);
     private readonly ProductTextBox search = new() { PlaceholderText = "名称或邮箱", AccessibleName = "搜索账号" };
+    private readonly ProductToggle autoSwitch = new() {
+        Text = "MCP 用满自动切换", AccessibleName = "MCP 用满自动切换账号", MinimumSize = new Size(220, 34), Dock = DockStyle.None };
     private readonly ActionButton all = new("账号库", "users"), record = new("记录当前账号", "save"),
         refreshUsage = new("刷新用量", "refresh"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
     private Catalog? state;
-    private bool busy, usageRefreshPending;
+    private bool busy, usageRefreshPending, autoSwitchInProgress;
+    private Guid? autoSwitchAttemptedFor;
     private readonly McpUsageClient mcpUsageClient;
     private readonly bool ownsMcpUsageClient;
     private readonly Func<Guid, CancellationToken, Task<McpUsageDisplay>> usageLoader;
@@ -43,17 +46,19 @@ internal sealed class SwitcherForm : Form
 
     private readonly string windowPlacementFile;
     private readonly string mcpProxySettingsFile;
+    private readonly string accountPoolSettingsFile;
     private readonly Func<LocalMcpConfig> mcpDetect;
 
     public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null,
         McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null,
-        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null)
+        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
         this.mcpUsageClient = mcpUsageClient ?? new McpUsageClient(); ownsMcpUsageClient = mcpUsageClient == null;
         this.usageLoader = usageLoader ?? LoadUsageAsync;
         this.windowPlacementFile = windowPlacementFile ?? WindowPlacementStore.DefaultPath;
         this.mcpProxySettingsFile = mcpProxySettingsFile ?? McpProxySettings.DefaultPath;
+        this.accountPoolSettingsFile = accountPoolSettingsFile ?? AccountPoolSettings.DefaultPath;
         this.mcpDetect = mcpDetect ?? LocalMcpConfig.Detect;
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
@@ -67,7 +72,8 @@ internal sealed class SwitcherForm : Form
         record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
-        rail.Controls.AddRange([brand, railTitle, all, mcp, registration, settings, currentCaption, current, back]); main.Controls.AddRange([title, subtitle, refreshUsage, record, bar, section, add, cards, feedback, status, repair]);
+        rail.Controls.AddRange([brand, railTitle, all, mcp, registration, settings, currentCaption, current, back]);
+        main.Controls.AddRange([title, subtitle, refreshUsage, record, bar, section, autoSwitch, add, cards, feedback, status, repair]);
         shortcut.Text = "Ctrl + F"; shortcut.ForeColor = Look.Muted; shortcut.BackColor = Color.White;
         searchHint.Text = "搜索"; searchHint.ForeColor = Look.Muted; searchHint.BackColor = Color.White;
         shortcut.Click += (_, _) => search.Focus(); searchHint.Click += (_, _) => search.Focus();
@@ -85,12 +91,24 @@ internal sealed class SwitcherForm : Form
         search.GotFocus += (_,_) => bar.Invalidate();
         search.LostFocus += (_,_) => bar.Invalidate();
         add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); refreshUsage.Click += (_, _) => RefreshAllUsage();
+        autoSwitch.Checked = AccountPoolSettings.Load(this.accountPoolSettingsFile).AutoSwitchWhenExhausted;
+        autoSwitch.CheckedChanged += (_, _) => UpdateAutoSwitch();
         back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
-        clock.Tick += (_, _) => { Appearance.Refresh(); QueueUsage(deck.Controls.OfType<AccountCard>().Select(card => card.Account)); UpdateState(); };
+        clock.Tick += (_, _) => {
+            Appearance.Refresh();
+            QueueUsage(autoSwitch.Checked && state != null ? state.Slots : deck.Controls.OfType<AccountCard>().Select(card => card.Account));
+            EvaluateAutoSwitch(); UpdateState();
+        };
         Shown += async (_, _) => {
             Reload(); Appearance.Apply(this); clock.Start();
-            if (McpProxySettings.Load(this.mcpProxySettingsFile).AutoStart) await EnsureMcpPage().StartAutomatically();
+            if (McpProxySettings.Load(this.mcpProxySettingsFile).AutoStart)
+            {
+                SetMcpBadge(true, false);
+                var page = EnsureMcpPage();
+                await page.StartAutomatically();
+                SetMcpBadge(false, page.ProxyRunning);
+            }
         };
         FormClosed += (_, _) => { clock.Dispose(); usageCancellation.Cancel(); usageCancellation.Dispose(); if (ownsMcpUsageClient) this.mcpUsageClient.Dispose(); };
         FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
@@ -158,7 +176,8 @@ internal sealed class SwitcherForm : Form
         search.SetBounds(bar.U(83), Math.Max(1, (bar.Height - search.PreferredHeight) / 2), Math.Max(1, bar.Width - bar.U(150)), search.PreferredHeight);
         searchHint.Bounds = bar.R(42, 2, 37, 36); shortcut.Bounds = bar.R(bar.LogicalWidth() - 55, 2, 48, 36);
         add.Bounds = repair.Bounds = main.R(mw - pad - 114, 112, 114, 40);
-        section.Bounds = main.R(pad, 170, inner, 30);
+        section.Bounds = main.R(pad, 170, Math.Max(1, inner - 230), 30);
+        autoSwitch.Bounds = main.R(mw - pad - 220, 168, 220, 34);
         cards.Bounds = main.R(pad, 209, inner, Math.Max(42, h - 259));
         feedback.Bounds = main.R(pad, h - 43, inner - 144, 33); status.Bounds = main.R(mw - pad - 137, h - 43, 137, 33);
         rail.Invalidate(); PositionCards();
@@ -176,7 +195,19 @@ internal sealed class SwitcherForm : Form
         if (main.Visible) RenderCards();
         UpdateNavigation();
     }
-    private McpPage EnsureMcpPage() => mcpPage ??= Mount(new McpPage(mcpDetect, Clipboard.SetText, mcpProxySettingsFile));
+    private McpPage EnsureMcpPage()
+    {
+        if (mcpPage != null) return mcpPage;
+        mcpPage = Mount(new McpPage(mcpDetect, Clipboard.SetText, mcpProxySettingsFile));
+        mcpPage.ProxyRunningChanged += running => SetMcpBadge(false, running);
+        return mcpPage;
+    }
+    private void SetMcpBadge(bool starting, bool running)
+    {
+        mcp.BadgeText = McpBadge(starting, running);
+        mcp.AccessibleDescription = running ? "MCP 代理运行中" : starting ? "MCP 代理正在启动" : "MCP 代理已停止";
+    }
+    internal static string McpBadge(bool starting, bool running) => running ? "运行中" : starting ? "启动中" : "";
     private T Mount<T>(T page) where T : WorkspacePage
     {
         page.Visible = false; Controls.Add(page); page.Bounds = main.Bounds; Appearance.Apply(page);
@@ -248,7 +279,7 @@ internal sealed class SwitcherForm : Form
             }
             if (found.Count == 0) deck.Controls.Add(new EmptyAccounts(query.Length > 0));
             PositionCards();
-            QueueUsage(found);
+            QueueUsage(autoSwitch.Checked ? state.Slots : found);
         }
         finally { Appearance.Apply(deck); deck.ResumeLayout(); }
         UpdateState();
@@ -279,9 +310,10 @@ internal sealed class SwitcherForm : Form
     {
         if (state == null || busy || usageRefreshPending) return;
         usageRefreshPending = true;
+        autoSwitchAttemptedFor = null;
         usageRevision++;
         usage.Clear(); usageUpdated.Clear(); usageLoading.Clear();
-        var visible = deck.Controls.OfType<AccountCard>().Select(card => card.Account).ToList();
+        var visible = state.Slots.ToList();
         foreach (var card in deck.Controls.OfType<AccountCard>()) card.SetUsage(McpUsageDisplay.Loading);
         feedback.ForeColor = Look.Muted; feedback.Text = "正在重新读取 MCP 用量…";
         QueueUsage(visible);
@@ -305,6 +337,7 @@ internal sealed class SwitcherForm : Form
                 feedback.ForeColor = failed ? Appearance.Ink(Color.Firebrick) : Appearance.Ink(Look.Green);
                 feedback.Text = failed ? "MCP 用量刷新完成，部分账号仍读取失败。" : "MCP 用量已刷新。";
             }
+            EvaluateAutoSwitch();
             UpdateState();
         }
         if (InvokeRequired) BeginInvoke(Apply); else Apply();
@@ -315,6 +348,88 @@ internal sealed class SwitcherForm : Form
         var credential = store.ReadSessionCredential(account);
         return credential == null ? McpUsageDisplay.Unavailable : await mcpUsageClient.LoadAsync(credential.Token, cancellationToken);
     }
+
+    private void UpdateAutoSwitch()
+    {
+        try { AccountPoolSettings.Save(new(autoSwitch.Checked), accountPoolSettingsFile); }
+        catch (Exception e) { ShowFailure(e); autoSwitch.Checked = false; return; }
+        autoSwitchAttemptedFor = null;
+        if (autoSwitch.Checked)
+        {
+            feedback.ForeColor = Appearance.Ink(Look.Green);
+            feedback.Text = "号池自动轮换已开启，正在刷新全部账号用量。";
+            RefreshAllUsage();
+        }
+        else
+        {
+            feedback.ForeColor = Look.Muted;
+            feedback.Text = "号池自动轮换已关闭。";
+        }
+    }
+
+    private void EvaluateAutoSwitch()
+    {
+        if (!autoSwitch.Checked || autoSwitchInProgress || busy || state?.Pending != null || registrationPage?.RegistrationRunning == true) return;
+        var active = state!.Slots.Single(slot => slot.Id == state.Active);
+        if (!usage.TryGetValue(active.Id, out var activeUsage) || !IsExhausted(activeUsage) || autoSwitchAttemptedFor == active.Id) return;
+        Guid? target = SelectPoolTarget(state, usage);
+        if (target.HasValue)
+        {
+            autoSwitchAttemptedFor = active.Id;
+            _ = AutoSwitchAsync(target.Value);
+            return;
+        }
+        bool waiting = state.Slots.Any(slot => slot.Id != state.Active &&
+            (!usage.TryGetValue(slot.Id, out var candidate) || candidate.State == McpUsageState.Loading));
+        if (waiting) return;
+        autoSwitchAttemptedFor = active.Id;
+        feedback.ForeColor = Appearance.Ink(Color.FromArgb(178, 82, 64));
+        feedback.Text = "当前账号 MCP 天数已用满，号池中暂无可用账号。";
+    }
+
+    private async Task AutoSwitchAsync(Guid target)
+    {
+        if (state == null || busy || autoSwitchInProgress) return;
+        string targetName = state.Slots.Single(slot => slot.Id == target).Name;
+        autoSwitchInProgress = true; busy = true; UpdateState();
+        try
+        {
+            feedback.ForeColor = Look.Muted;
+            feedback.Text = $"当前账号 MCP 天数已用满，正在切换到 {targetName}…";
+            if (running())
+            {
+                status.Text = "正在等待 Pen 退出…";
+                if (!await closePen()) throw new IOException("Pen 仍在运行，请处理未保存内容后手动刷新 MCP 用量。");
+            }
+            store.Switch(target);
+            try { launch(); }
+            catch (Exception e) { throw new IOException("账号已切换，启动 Pen 失败：" + e.Message, e); }
+            feedback.ForeColor = Appearance.Ink(Look.Green);
+            feedback.Text = $"MCP 天数已用满，已自动切换到 {targetName}。";
+        }
+        catch (Exception e) { ShowFailure(e); }
+        finally
+        {
+            autoSwitchInProgress = false; busy = false; Reload();
+        }
+    }
+
+    internal static bool IsExhausted(McpUsageDisplay value) =>
+        value.State == McpUsageState.Available && value.Limit is int limit && value.Used >= limit;
+
+    internal static Guid? SelectPoolTarget(Catalog state, IReadOnlyDictionary<Guid, McpUsageDisplay> usage)
+    {
+        int activeIndex = state.Slots.FindIndex(slot => slot.Id == state.Active);
+        for (int offset = 1; offset < state.Slots.Count; offset++)
+        {
+            var slot = state.Slots[(activeIndex + offset) % state.Slots.Count];
+            if (!usage.TryGetValue(slot.Id, out var value)) continue;
+            if (value.State == McpUsageState.Unlimited || value.State == McpUsageState.Available && value.Limit is int limit && value.Used < limit)
+                return slot.Id;
+        }
+        return null;
+    }
+
     private void Reload()
     {
         try
@@ -391,6 +506,7 @@ internal sealed class SwitcherForm : Form
             status.Text = "正在等待 Pen 退出…";
             if (requestClose && !await closePen()) throw new IOException("Pen 仍在运行。请保存文档并从 Pen 菜单完全退出后重试。");
             if (recover) store.Recover(); else store.Switch(target!.Value);
+            autoSwitchAttemptedFor = null;
             feedback.ForeColor = Appearance.Ink(Color.FromArgb(30, 104, 69));
             feedback.Text = "配置已切换。";
             try { launch(); } catch (Exception e) { ShowFailure(new IOException("配置已切换。启动 Pen 失败：" + e.Message)); }
