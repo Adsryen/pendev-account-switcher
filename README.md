@@ -24,7 +24,9 @@
 
 账号库顶部的“MCP 用满自动切换”会把已记录会话组成账号池。开启后程序后台刷新全部账号的 MCP 活跃天数；当前账号达到上限时，会按账号库顺序选择下一个仍有额度或无限额度的账号，请求 Pen 正常退出，切换本地会话并重新启动。未记录会话、用量读取失败和已经用满的账号会自动跳过，开关状态保存在 `%LOCALAPPDATA%\PenAccountSwitcher\account-pool.json`。
 
-侧栏「MCP」页面同时提供本机配置和 MCP 代理。默认监听 `127.0.0.1`。使用 LAN 或端口映射时，选择 `0.0.0.0`，客户端连接地址下拉框会列出当前活动网卡的全部可用 IPv4，也可填写端口映射后的客户端可达 IPv4。代理运行期间仍可切换客户端连接地址，复制配置会立即使用新的可达 IP；监听地址和端口在停止代理后调整。首次使用点击「生成令牌」；令牌由 Windows 当前用户加密保存，停止或重新启动程序后保持不变，点击「轮转令牌」才会替换并立即使旧令牌失效。代理运行后可查看、复制令牌或点击「复制代理配置」获取完整 JSON。调用日志会显示来源 IP、请求方法、路径、状态码和耗时，并保留最近 400 条记录。开启「程序运行后自动启动 MCP 代理」后，监听地址、端口和客户端 IPv4 会一并保存，切换器下次启动时会自动运行代理。客户端通过 `/mcp` 操作当前 Pen 画布。公网连接请使用 HTTPS 反向代理或 VPN，并按需限制防火墙入站范围。切换到账号页会保留代理，停止代理或退出切换器会结束服务。
+侧栏「MCP」页面同时提供本机配置和 MCP 代理。默认监听 `127.0.0.1`。使用 LAN 或端口映射时，选择 `0.0.0.0`，客户端连接地址下拉框会列出当前活动网卡的全部可用 IPv4，也可填写端口映射后的客户端可达 IPv4。代理运行期间仍可切换客户端连接地址，复制配置会立即使用新的可达 IP；监听地址和端口在停止代理后调整。首次使用点击「生成令牌」；令牌由 Windows 当前用户加密保存，停止或重新启动程序后保持不变，点击「轮转令牌」才会替换并立即使旧令牌失效。代理运行后可查看、复制令牌或点击「复制代理配置」获取完整 JSON。调用日志会显示来源 IP、请求方法、路径、状态码和耗时，并保留最近 400 条记录。开启「程序运行后自动启动 MCP 代理」后，监听地址、端口和客户端 IPv4 会一并保存，切换器下次启动时会自动运行代理。公网连接请使用 HTTPS 反向代理或 VPN，并按需限制防火墙入站范围。切换到账号页会保留代理，停止代理或退出切换器会结束服务。
+
+MCPHub 或其他客户端连接后会看到 `pendev_proxy_target` 工具。选择“跟随 Pen 当前文档”时，外部 AI 先调用该工具，再调用 `get_app_state` 获取活动文档 URI；选择“固定 .pen 文件”时，工具会直接返回目标 URI，代理也会把 `execute`、`save`、`browser`、`comments` 等包含 `uri` 参数的调用锁定到该文件。页面上的「复制 AI 说明」可直接生成这段调用约定。调用方使用自己的 Claude、GPT、Codex 或其他模型完成任务规划和工具调用，本机 Pen MCP 使用当前 Pen 账号执行文档操作并计算 MCP 活跃天数。
 
 ## 存储与恢复
 
@@ -47,10 +49,10 @@
 发布时先提交代码和 `.github/workflows/release.yml`，再推送版本标签：
 
 ```sh
-git tag v0.0.3
-git push origin v0.0.3
+git tag v0.0.4
+git push origin v0.0.4
 ```
 
 CI 将标签写入程序版本，在 Windows x64 上构建自包含程序并运行自测。通过后会发布便携 ZIP、MSI 和 `SHA256SUMS.txt`。每次正式发布使用一个新的三段式标签。MSI 支持升级安装。
 
-在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.3` 会清理 `dist`，生成可直接运行的 `dist/portable/PenAccountSwitcher.exe`、MSI 和 `SHA256SUMS.txt`。GitHub Actions 使用 `-CreatePortableZip`，正式 Release 继续发布便携 ZIP、MSI 和校验文件。
+在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.4` 会清理 `dist`，生成可直接运行的 `dist/portable/PenAccountSwitcher.exe`、MSI 和 `SHA256SUMS.txt`。GitHub Actions 使用 `-CreatePortableZip`，正式 Release 继续发布便携 ZIP、MSI 和校验文件。

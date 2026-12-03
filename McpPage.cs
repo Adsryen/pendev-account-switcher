@@ -11,15 +11,18 @@ internal sealed class McpPage : WorkspacePage
     private readonly Func<LocalMcpConfig> detect;
     private readonly Action<string> copy;
     private readonly ProductScrollTextBox preview = new("本机配置 JSON") { Dock = DockStyle.Fill, Font = new Font("Consolas", 9f) };
-    private readonly Label source = Caption(), status = Caption(), help = Caption();
+    private readonly Label source = Caption(), status = Caption(), help = Caption(), targetHelp = Caption();
     private readonly ProductComboBox listen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 126, AccessibleName = "监听地址" };
     private readonly ProductNumericUpDown port = new() { Minimum = 1024, Maximum = 65535, Value = 17834, Width = 80, AccessibleName = "监听端口" };
     private readonly ProductComboBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
+    private readonly ProductComboBox targetMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 176, AccessibleName = "目标文件策略" };
+    private readonly ProductTextBox targetFile = new() { Dock = DockStyle.Fill, ReadOnly = true, PlaceholderText = "选择一个 .pen 文件", AccessibleName = "固定目标文件" };
     private readonly ProductTextBox token = new() { Dock = DockStyle.Fill, ReadOnly = true, UseSystemPasswordChar = true, PlaceholderText = "尚未生成", AccessibleName = "代理令牌" };
     private readonly ProductScrollTextBox proxyLog = new("MCP 代理调用日志") { Dock = DockStyle.Top, Height = 118, BackColor = Look.Code, ForeColor = Look.Ink, Font = new Font("Consolas", 8.5f) };
     private readonly ProductToggle autoStart = new() { Text = "程序运行后自动启动 MCP 代理", AccessibleName = "自动启动 MCP 代理", Margin = new Padding(0, 2, 0, 0) };
     private readonly ActionButton local = Action("复制配置", "copy", 108, true), toggle = Action("启动代理", "plug", 110, true), remote = Action("复制代理配置", "copy", 146),
         tokenAction = Action("生成令牌", "refresh", 108), copyToken = Action("复制令牌", "copy", 106), showToken = Action("显示", "eye", 80),
+        browseTarget = Action("选择文件", "folder", 106), copyGuide = Action("复制 AI 说明", "copy", 128),
         clearProxyLog = Action("清空日志", "close", 102);
     private readonly Queue<string> proxyLogLines = new();
     private readonly string settingsFile;
@@ -61,7 +64,20 @@ internal sealed class McpPage : WorkspacePage
             visual.Margin = new Padding(0, 4, i == 2 ? 0 : 10, 0);
             fields.Controls.Add(visual, i, 1);
         }
-        Append(proxy, fields, 7); Append(proxy, help, 7); Append(proxy, autoStart, 8);
+        Append(proxy, fields, 7); Append(proxy, help, 7);
+        targetMode.Items.AddRange(["跟随 Pen 当前文档", "固定 .pen 文件"]);
+        var targetFields = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
+        targetFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        targetFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        targetFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        targetFields.Controls.Add(Caption("目标文件策略"), 0, 0);
+        targetFields.Controls.Add(Caption("固定目标文件"), 1, 0);
+        targetFields.SetColumnSpan(targetFields.GetControlFromPosition(1, 0)!, 2);
+        targetMode.Margin = new Padding(0, 4, 10, 0);
+        var targetFrame = new InputFrame(targetFile) { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 8, 0) };
+        browseTarget.Margin = new Padding(0, 4, 0, 0);
+        targetFields.Controls.Add(targetMode, 0, 1); targetFields.Controls.Add(targetFrame, 1, 1); targetFields.Controls.Add(browseTarget, 2, 1);
+        Append(proxy, targetFields, 6); Append(proxy, targetHelp, 7); Append(proxy, autoStart, 8);
         var tokenFields = new TableLayoutPanel { ColumnCount = 4, RowCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
         tokenFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         tokenFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -71,7 +87,7 @@ internal sealed class McpPage : WorkspacePage
         var tokenFrame = new InputFrame(token) { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 10, 0) };
         tokenAction.Margin = copyToken.Margin = new Padding(0, 4, 8, 0); showToken.Margin = new Padding(0, 4, 0, 0);
         tokenFields.Controls.Add(tokenFrame, 0, 1); tokenFields.Controls.Add(tokenAction, 1, 1); tokenFields.Controls.Add(copyToken, 2, 1); tokenFields.Controls.Add(showToken, 3, 1);
-        Append(proxy, tokenFields, 8); Append(proxy, Row(toggle, remote)); Append(proxy, status, 8);
+        Append(proxy, tokenFields, 8); Append(proxy, Row(toggle, remote, copyGuide)); Append(proxy, status, 8);
         Append(proxy, Caption("调用日志", 8.5f, true), 5);
         var proxyLogFrame = new InputFrame(proxyLog) { Dock = DockStyle.Top, Height = 132 }; Append(proxy, proxyLogFrame, 4);
         Append(proxy, Row(clearProxyLog), 0);
@@ -83,6 +99,10 @@ internal sealed class McpPage : WorkspacePage
         address.TextChanged += (_, _) => SaveSettings();
         address.SelectionChangeCommitted += (_, _) => ApplyPublishedAddress();
         address.Validated += (_, _) => ApplyPublishedAddress();
+        targetMode.SelectedIndexChanged += (_, _) => ApplyTargetSettings();
+        targetFile.TextChanged += (_, _) => ApplyTargetSettings();
+        browseTarget.Click += (_, _) => SelectTargetFile();
+        copyGuide.Click += (_, _) => Copy(TargetGuide(CurrentTargetFile()), status, "已复制 MCPHub / AI 使用说明。");
         autoStart.CheckedChanged += (_, _) => SaveSettings();
         toggle.Click += (_, _) => { if (change.IsCompleted) change = Change(); };
         remote.Click += (_, _) => {
@@ -161,6 +181,9 @@ internal sealed class McpPage : WorkspacePage
             help.Text = external ? "所有 IPv4 网卡可接入。客户端地址使用可达的 IPv4；公网映射请使用 HTTPS 反向代理或 VPN。" : "仅本机可连接。远程客户端可通过 SSH 隧道连接。";
             autoStart.Checked = saved.AutoStart;
             proxyToken = saved.Token;
+            targetFile.Text = saved.TargetFile ?? "";
+            targetMode.SelectedIndex = saved.TargetFile == null ? 0 : 1;
+            UpdateTargetControls();
             UpdateTokenControls();
         }
         finally { applyingSettings = false; }
@@ -171,7 +194,8 @@ internal sealed class McpPage : WorkspacePage
         if (applyingSettings || updatingAddress || listen.SelectedIndex < 0) return true;
         try
         {
-            McpProxySettings.Save(new(listen.Text, (int)port.Value, listen.SelectedIndex == 1 ? address.Text : null, autoStart.Checked, proxyToken), settingsFile);
+            McpProxySettings.Save(new(listen.Text, (int)port.Value, listen.SelectedIndex == 1 ? address.Text : null,
+                autoStart.Checked, proxyToken, CurrentTargetFile()), settingsFile);
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -179,6 +203,42 @@ internal sealed class McpPage : WorkspacePage
             status.Text = "MCP 代理设置保存失败：" + e.Message;
             return false;
         }
+    }
+
+    private string? CurrentTargetFile() => targetMode.SelectedIndex == 1 ? McpProxySettings.NormalizeTargetFile(targetFile.Text) : null;
+
+    private void SelectTargetFile()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "选择远程 AI 要编辑的 Pen 文件",
+            Filter = "Pen 设计文件 (*.pen)|*.pen|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false,
+            FileName = targetFile.Text
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        targetFile.Text = Path.GetFullPath(dialog.FileName);
+        targetMode.SelectedIndex = 1;
+        ApplyTargetSettings();
+    }
+
+    private void ApplyTargetSettings()
+    {
+        if (applyingSettings) return;
+        UpdateTargetControls();
+        SaveSettings();
+        service?.UpdateTargetFile(CurrentTargetFile());
+    }
+
+    private void UpdateTargetControls()
+    {
+        bool fixedTarget = targetMode.SelectedIndex == 1;
+        targetFile.Enabled = browseTarget.Enabled = fixedTarget;
+        string? selected = CurrentTargetFile();
+        targetHelp.Text = selected != null
+            ? $"代理已锁定 {Path.GetFileName(selected)}。外部 AI 可调用 {McpBridge.TargetToolName} 获取目标 URI。"
+            : $"外部 AI 先调用 {McpBridge.TargetToolName}，再调用 get_app_state 获取 Pen 当前文档 URI。";
     }
 
     private void GenerateOrRotateToken()
@@ -298,7 +358,7 @@ internal sealed class McpPage : WorkspacePage
                 var config = detect();
                 if (config.Command == null) { status.Text = config.Message; return; }
                 Uri? published = listen.SelectedIndex == 1 ? ClientEndpoint(address.Text) : null;
-                service = await McpBridge.Start(config.Command, LocalMcpConfig.Arguments, (int)port.Value, proxyToken, published,
+                service = await McpBridge.Start(config.Command, LocalMcpConfig.Arguments, (int)port.Value, proxyToken, published, CurrentTargetFile(),
                     call => AppendProxyLog(call.Display));
                 status.Text = $"正在监听 {listen.Text}:{port.Value}　·　{service.Endpoint}";
                 AppendProxyLog($"MCP 代理已启动：{service.Endpoint}");
@@ -316,6 +376,14 @@ internal sealed class McpPage : WorkspacePage
             toggle.Text = service == null ? "启动代理" : "停止代理";
             ProxyRunningChanged?.Invoke(service != null);
         }
+    }
+
+    internal static string TargetGuide(string? targetFile)
+    {
+        string? uri = McpBridge.TargetFileUri(targetFile);
+        return uri == null
+            ? $"连接 Pencil MCP 后，先调用 {McpBridge.TargetToolName}。当前代理跟随 Pen 桌面端的活动文档；继续调用 get_app_state，取得要编辑文档的 uri，并将该 uri 用于 execute、save、browser、comments 等工具。调用方模型负责规划和调用工具。"
+            : $"连接 Pencil MCP 后，先调用 {McpBridge.TargetToolName}。当前代理固定目标为 {uri}；代理会将所有接受 uri 的工具锁定到该文件。调用方模型负责规划和调用工具。";
     }
     internal async Task StartAutomatically()
     {

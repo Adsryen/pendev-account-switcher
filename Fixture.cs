@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
+using ModelContextProtocol.Protocol;
 
 namespace PenAccounts;
 
@@ -108,8 +110,10 @@ internal static class Fixture
                 Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
                 var bind = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "监听地址");
                 var clientAddress = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "客户端连接地址");
+                var targetMode = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "目标文件策略");
                 var listenPort = Descendants(page).OfType<ProductNumericUpDown>().Single(number => number.AccessibleName == "监听端口");
                 var tokenBox = Descendants(page).OfType<ProductTextBox>().Single(box => box.AccessibleName == "代理令牌");
+                var targetBox = Descendants(page).OfType<ProductTextBox>().Single(box => box.AccessibleName == "固定目标文件");
                 var tokenButton = Descendants(page).OfType<Button>().Single(button => button.Text == "生成令牌");
                 Check(bind.DrawMode == DrawMode.OwnerDrawFixed && bind.FlatStyle == FlatStyle.Flat && !bind.IntegralHeight,
                     "product combo box chrome");
@@ -120,6 +124,8 @@ internal static class Fixture
                     Descendants(page).OfType<CheckBox>().Any(button => button.AccessibleName == "自动启动 MCP 代理"), "proxy token and auto-start controls");
                 Check(Descendants(page).OfType<ProductScrollTextBox>().Any(box => box.AccessibleName == "MCP 代理调用日志") &&
                     Descendants(page).OfType<Button>().Any(button => button.Text == "清空日志"), "proxy request log controls");
+                Check(targetMode.Text == "跟随 Pen 当前文档" && !targetBox.Enabled &&
+                    Descendants(page).OfType<Button>().Any(button => button.Text == "复制 AI 说明"), "proxy target discovery controls");
                 tokenButton.PerformClick();
                 string firstToken = tokenBox.Text;
                 Check(McpBridge.IsValidToken(firstToken) && McpProxySettings.Load(uiMcpFile).Token == firstToken && tokenButton.Text == "轮转令牌", "manual proxy token generation");
@@ -425,7 +431,9 @@ internal static class Fixture
             var proxySettingsFile = Path.Combine(temp.FullName, "mcp-proxy.json");
             Check(McpProxySettings.Load(proxySettingsFile) == McpProxyConfig.Default, "proxy settings defaults");
             string stableToken = McpBridge.GenerateToken();
-            var savedProxy = new McpProxyConfig("0.0.0.0", 18901, "http://192.168.1.20:18901/mcp", true, stableToken);
+            string targetFile = Path.Combine(temp.FullName, "fixture target.pen");
+            File.WriteAllText(targetFile, "fixture");
+            var savedProxy = new McpProxyConfig("0.0.0.0", 18901, "http://192.168.1.20:18901/mcp", true, stableToken, targetFile);
             McpProxySettings.Save(savedProxy, proxySettingsFile);
             Check(McpProxySettings.Load(proxySettingsFile) == savedProxy && !File.ReadAllText(proxySettingsFile).Contains(stableToken), "proxy settings and protected token round trip");
             File.WriteAllText(proxySettingsFile, System.Text.Json.JsonSerializer.Serialize(new {
@@ -447,10 +455,28 @@ internal static class Fixture
                 autoStartForm.Close();
             }
             Check(McpBridge.IsValidToken(stableToken) && McpBridge.GenerateToken() != stableToken, "proxy token generation");
+            string targetUri = McpBridge.TargetFileUri(targetFile)!;
+            var uriTool = new Tool
+            {
+                Name = "execute",
+                InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { uri = new { type = "string" } } })
+            };
+            var targetResult = McpBridge.TargetResult(targetUri);
+            var targetRequest = new CallToolRequestParams
+            {
+                Name = "execute",
+                Arguments = new Dictionary<string, JsonElement> { ["uri"] = JsonSerializer.SerializeToElement("file:///wrong.pen") }
+            };
+            Check(targetUri.StartsWith("file:///", StringComparison.Ordinal) && McpBridge.ToolAcceptsUri(uriTool) &&
+                McpBridge.ApplyTarget(targetRequest, uriTool, targetUri) && targetRequest.Arguments["uri"].GetString() == targetUri &&
+                McpBridge.TargetTool(targetUri).Description!.Contains(targetUri, StringComparison.Ordinal) &&
+                ((TextContentBlock)targetResult.Content.Single()).Text.Contains(targetUri, StringComparison.Ordinal) &&
+                McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&
+                McpPage.TargetGuide(null).Contains("get_app_state", StringComparison.Ordinal), "proxy target discovery and fixed URI guidance");
             var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17);
             Check(logSample.Display.Contains("192.168.1.20") && logSample.Display.Contains("POST") && logSample.Display.Contains("401") &&
                 !logSample.Display.Contains(stableToken), "proxy request log formatting");
-            logs.Add("PASS MCP proxy settings, protected stable token, rotation source and startup toggle");
+            logs.Add("PASS MCP proxy settings, stable token, target discovery and fixed-file routing guidance");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true, 7);
             RegistrationSettings.Save(registrationConfig, registrationFile);
