@@ -10,7 +10,7 @@ internal sealed class RegistrationPage : WorkspacePage
     private readonly ProductTextBox apiBase = Field("临时邮箱 API 地址"), adminKey = Field("管理员密钥（可留空）", true),
         sitePassword = Field("站点密码（可留空）", true), currentEmail = Field("等待创建邮箱"),
         displayName = Field("注册显示名称"), accountPassword = Field("注册账号密码", true), log = new() {
-            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None, Height = 116, Dock = DockStyle.Top,
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Height = 116, Dock = DockStyle.Top,
             BorderStyle = BorderStyle.None, BackColor = Look.Code, ForeColor = Look.Ink, Font = Look.Font(8.75f), AccessibleName = "注册日志" };
     private readonly ProductComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Dock = DockStyle.Top, AccessibleName = "邮箱域名" };
     private readonly CheckBox randomDomain = new() {

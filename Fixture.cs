@@ -92,6 +92,8 @@ internal static class Fixture
                 var nav = components.OfType<Button>().Single(x => x.Text == "MCP");
                 nav.PerformClick();
                 var page = Descendants(form).OfType<McpPage>().Single();
+                var configPreview = Descendants(page).OfType<ProductTextBox>().Single(box => box.AccessibleName == "本机配置 JSON");
+                Check(configPreview.ScrollBars == ScrollBars.Both && !configPreview.WordWrap, "MCP config preview scrolling");
                 Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
                 var bind = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "监听地址");
                 var clientAddress = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "客户端连接地址");
@@ -135,6 +137,8 @@ internal static class Fixture
                 registrationNav.PerformClick();
                 var registration = Descendants(form).OfType<RegistrationPage>().Single();
                 Check(registration.Visible && registrationNav.SelectedTab && form.OwnedForms.Length == 0, "inline registration page");
+                var registrationLog = Descendants(registration).OfType<ProductTextBox>().Single(box => box.AccessibleName == "注册日志");
+                Check(registrationLog.ScrollBars == ScrollBars.Both && !registrationLog.WordWrap, "registration log scrolling");
                 int narrowDomainWidth = 0, wideDomainWidth = 0;
                 foreach (var size in new[] { form.MinimumSize, new Size(1120, 740) })
                 {
