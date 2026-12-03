@@ -337,7 +337,7 @@ internal static class Fixture
                 var entry = info.RootElement;
                 Check(entry.GetProperty("command").GetString() == overrideExe, "override path JSON round trip");
                 Check(entry.GetProperty("args").EnumerateArray().Select(s => s.GetString()).SequenceEqual(
-                    new[] { "--app", "desktop" }), "desktop args");
+                    new[] { "--app", "desktop", "-enable_spawn_agents", "-enable_open_canvas", "-enable_start_task" }), "desktop multi-agent args");
             }
             using (var dialog = new Form())
             {
@@ -357,7 +357,7 @@ internal static class Fixture
             Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
             File.WriteAllText(installed, "fixture");
             Check(LocalMcpConfig.Resolve(null, install, install).Json != null, "standard local install");
-            logs.Add("PASS MCP discovery, explicit override, JSON escaping and desktop arguments");
+            logs.Add("PASS MCP discovery, explicit override, JSON escaping and desktop multi-agent arguments");
             logs.Add("PASS MCP copy button matches preview; missing binary disables copy");
             var keyStore = new ProfileStore(temp.CreateSubdirectory("keys").FullName, () => false);
             var keyOwner = keyStore.NameSlot("owner");
@@ -491,6 +491,8 @@ internal static class Fixture
                 McpBridge.NormalizeAgentId("lane-10") == "lane-10" && McpBridge.NormalizeAgentName("订单导入") == "订单导入" &&
                 McpBridge.MaxParallelAgents == 10 &&
                 McpBridge.AgentArguments(["--app", "desktop"], "订单导入").SequenceEqual(["--app", "desktop", "--agent", "订单导入"]) &&
+                McpBridge.AgentArguments(LocalMcpConfig.Arguments, "订单导入").SequenceEqual(
+                    ["--app", "desktop", "-enable_spawn_agents", "-enable_open_canvas", "-enable_start_task", "--agent", "订单导入"]) &&
                 McpBridge.TargetTool(targetUri).Description!.Contains(targetUri, StringComparison.Ordinal) &&
                 ((TextContentBlock)targetResult.Content.Single()).Text.Contains(targetUri, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&

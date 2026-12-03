@@ -4,7 +4,8 @@ namespace PenAccounts;
 
 internal sealed record LocalMcpConfig(string Message, string? Json, string? Command = null)
 {
-    internal static readonly string[] Arguments = ["--app", "desktop"];
+    internal static readonly string[] Arguments =
+        ["--app", "desktop", "-enable_spawn_agents", "-enable_open_canvas", "-enable_start_task"];
     internal static LocalMcpConfig Detect() => Resolve(Environment.GetEnvironmentVariable("PEN_MCP_EXE"),
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
