@@ -465,18 +465,36 @@ internal static class Fixture
             var targetRequest = new CallToolRequestParams
             {
                 Name = "execute",
-                Arguments = new Dictionary<string, JsonElement> { ["uri"] = JsonSerializer.SerializeToElement("file:///wrong.pen") }
+                Arguments = new Dictionary<string, JsonElement>
+                {
+                    ["uri"] = JsonSerializer.SerializeToElement("file:///wrong.pen"),
+                    [McpBridge.AgentArgumentName] = JsonSerializer.SerializeToElement("lane-2")
+                }
             };
+            string routedAgent = McpBridge.TakeAgentId(targetRequest, "header-lane");
+            var routedTool = McpBridge.AddAgentRouting(new Tool
+            {
+                Name = "execute",
+                Description = "Run Pencil code.",
+                InputSchema = uriTool.InputSchema
+            });
             Check(targetUri.StartsWith("file:///", StringComparison.Ordinal) && McpBridge.ToolAcceptsUri(uriTool) &&
                 McpBridge.ApplyTarget(targetRequest, uriTool, targetUri) && targetRequest.Arguments["uri"].GetString() == targetUri &&
+                routedAgent == "lane-2" && !targetRequest.Arguments.ContainsKey(McpBridge.AgentArgumentName) &&
+                routedTool.InputSchema.GetProperty("properties").TryGetProperty(McpBridge.AgentArgumentName, out _) &&
+                routedTool.Description!.Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal) &&
+                McpBridge.NormalizeAgentId("lane-6") == "lane-6" && McpBridge.MaxParallelAgents == 6 &&
                 McpBridge.TargetTool(targetUri).Description!.Contains(targetUri, StringComparison.Ordinal) &&
                 ((TextContentBlock)targetResult.Content.Single()).Text.Contains(targetUri, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&
-                McpPage.TargetGuide(null).Contains("get_app_state", StringComparison.Ordinal), "proxy target discovery and fixed URI guidance");
-            var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17);
+                McpPage.TargetGuide(null).Contains("get_app_state", StringComparison.Ordinal) &&
+                McpPage.TargetGuide(null).Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal),
+                "proxy target discovery, agent routing and fixed URI guidance");
+            Expect<ArgumentException>(() => McpBridge.NormalizeAgentId("lane/invalid"), "invalid proxy agent id");
+            var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17, "lane-2");
             Check(logSample.Display.Contains("192.168.1.20") && logSample.Display.Contains("POST") && logSample.Display.Contains("401") &&
-                !logSample.Display.Contains(stableToken), "proxy request log formatting");
-            logs.Add("PASS MCP proxy settings, stable token, target discovery and fixed-file routing guidance");
+                logSample.Display.Contains("agent=lane-2") && !logSample.Display.Contains(stableToken), "proxy request log formatting");
+            logs.Add("PASS MCP proxy settings, stable token, target discovery and six-lane agent routing guidance");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true, 7);
             RegistrationSettings.Save(registrationConfig, registrationFile);
