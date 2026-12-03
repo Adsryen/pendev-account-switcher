@@ -28,7 +28,9 @@
 
 MCPHub 或其他客户端连接后会看到 `pendev_proxy_target` 工具。选择“跟随 Pen 当前文档”时，外部 AI 先调用该工具，再调用 `get_app_state` 获取活动文档 URI；选择“固定 .pen 文件”时，工具会直接返回目标 URI，代理也会把 `execute`、`save`、`browser`、`comments` 等包含 `uri` 参数的调用锁定到该文件。页面上的「复制 AI 说明」可直接生成这段调用约定。调用方使用自己的 Claude、GPT、Codex 或其他模型完成任务规划和工具调用，本机 Pen MCP 使用当前 Pen 账号执行文档操作并计算 MCP 活跃天数。
 
-0.0.4 的 MCP 代理支持最多 6 路外部 Agent 并行操作。代理会在所有 Pencil 工具的参数结构中加入可选的 `pendev_agent_id`；每个 Agent 持续使用独立且稳定的值（例如 `lane-1`、`lane-2`），代理就会为每路创建并保持独立的 Pencil stdio 连接。同一路调用按顺序执行，不同路可同时进入 Pencil 并显示各自的远端光标。多个独立 MCP 客户端也可分别设置 `X-Pen-Agent-Id` 请求头。调用日志会显示对应的 `agent` 标识，连接池在代理停止时统一释放。
+0.0.4 的 MCP 代理支持最多 6 路外部 Agent 并行操作。代理会在所有 Pencil 工具的参数结构中加入可选的 `pendev_agent_id`；每个 Agent 持续使用独立且稳定的值（例如 `lane-1`、`lane-2`），代理就会为每路创建并保持独立的 Pencil stdio 连接，并通过独立的 `--agent PenAccountSwitcher-lane-*` 名称让 Pen 显示各自的远端光标。同一路调用按顺序执行，不同路可同时进入 Pencil。多个独立 MCP 客户端也可分别设置 `X-Pen-Agent-Id` 请求头。调用日志会显示对应的 `agent` 标识，连接池在代理停止时统一释放。
+
+MCP 代理日志按日期保存在 `%LOCALAPPDATA%\PenAccountSwitcher\logs\mcp-proxy-YYYY-MM-DD.log`，保留最近 14 天。MCP 页面启动时会回载最近 400 行，可使用“打开日志目录”查看完整文件，或使用“清空日志”删除本地代理日志。日志记录来源 IP、请求方法、状态码、耗时和 Agent 标识，不记录访问令牌。
 
 ## 存储与恢复
 

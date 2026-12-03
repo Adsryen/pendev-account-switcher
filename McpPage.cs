@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -23,9 +24,9 @@ internal sealed class McpPage : WorkspacePage
     private readonly ActionButton local = Action("复制配置", "copy", 108, true), toggle = Action("启动代理", "plug", 110, true), remote = Action("复制代理配置", "copy", 146),
         tokenAction = Action("生成令牌", "refresh", 108), copyToken = Action("复制令牌", "copy", 106), showToken = Action("显示", "eye", 80),
         browseTarget = Action("选择文件", "folder", 106), copyGuide = Action("复制 AI 说明", "copy", 128),
-        clearProxyLog = Action("清空日志", "close", 102);
+        openProxyLog = Action("打开日志目录", "folder", 128), clearProxyLog = Action("清空日志", "close", 102);
     private readonly Queue<string> proxyLogLines = new();
-    private readonly string settingsFile;
+    private readonly string settingsFile, logDirectory;
     private McpBridge? service;
     private string? proxyToken;
     private Task change = Task.CompletedTask;
@@ -41,6 +42,7 @@ internal sealed class McpPage : WorkspacePage
         this.detect = detect;
         this.copy = copy;
         this.settingsFile = settingsFile ?? McpProxySettings.DefaultPath;
+        logDirectory = settingsFile == null ? McpProxyLog.DefaultDirectory : Path.Combine(Path.GetDirectoryName(this.settingsFile)!, "logs");
         AccessibleName = "MCP 页面";
         var desktop = Section("本机配置", "terminal", "stdio");
         Append(desktop, source, 7);
@@ -90,7 +92,7 @@ internal sealed class McpPage : WorkspacePage
         Append(proxy, tokenFields, 8); Append(proxy, Row(toggle, remote, copyGuide)); Append(proxy, status, 8);
         Append(proxy, Caption("调用日志", 8.5f, true), 5);
         var proxyLogFrame = new InputFrame(proxyLog) { Dock = DockStyle.Top, Height = 132 }; Append(proxy, proxyLogFrame, 4);
-        Append(proxy, Row(clearProxyLog), 0);
+        Append(proxy, Row(openProxyLog, clearProxyLog), 0);
         local.Click += (_, _) => Copy(preview.Text, source, "已复制本机配置。");
         refresh.Click += (_, _) => RefreshLocal();
         listen.SelectedIndexChanged += (_, _) => ResetAddress();
@@ -115,10 +117,12 @@ internal sealed class McpPage : WorkspacePage
             token.UseSystemPasswordChar = !token.UseSystemPasswordChar;
             showToken.Text = token.UseSystemPasswordChar ? "显示" : "隐藏";
         };
-        clearProxyLog.Click += (_, _) => { proxyLogLines.Clear(); proxyLog.Clear(); };
+        openProxyLog.Click += (_, _) => OpenProxyLogDirectory();
+        clearProxyLog.Click += (_, _) => { McpProxyLog.Clear(logDirectory); proxyLogLines.Clear(); proxyLog.Clear(); };
         remote.Enabled = false;
         status.Text = "代理已停止";
         ApplySettings();
+        LoadProxyLog();
         RefreshLocal();
         FinishLayout();
     }
@@ -409,12 +413,19 @@ internal sealed class McpPage : WorkspacePage
     private void AppendProxyLog(string value)
     {
         if (IsDisposed || Disposing) return;
+        string line = value.StartsWith("[", StringComparison.Ordinal) ? value : $"[{DateTime.Now:HH:mm:ss}] {value}";
+        try { McpProxyLog.Append(line, logDirectory); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        AppendProxyLogDisplay(line);
+    }
+
+    private void AppendProxyLogDisplay(string line)
+    {
+        if (IsDisposed || Disposing) return;
         if (InvokeRequired)
         {
-            try { BeginInvoke(() => AppendProxyLog(value)); } catch (InvalidOperationException) { }
+            try { BeginInvoke(() => AppendProxyLogDisplay(line)); } catch (InvalidOperationException) { }
             return;
         }
-        string line = value.StartsWith("[", StringComparison.Ordinal) ? value : $"[{DateTime.Now:HH:mm:ss}] {value}";
         proxyLogLines.Enqueue(line);
         if (proxyLogLines.Count > 400)
         {
@@ -423,5 +434,26 @@ internal sealed class McpPage : WorkspacePage
         }
         else proxyLog.AppendText(line + Environment.NewLine);
         proxyLog.ScrollToEnd();
+    }
+
+    private void LoadProxyLog()
+    {
+        foreach (string line in McpProxyLog.LoadRecent(400, logDirectory)) proxyLogLines.Enqueue(line);
+        if (proxyLogLines.Count == 0) return;
+        proxyLog.Text = string.Join(Environment.NewLine, proxyLogLines) + Environment.NewLine;
+        proxyLog.ScrollToEnd();
+    }
+
+    private void OpenProxyLogDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(logDirectory);
+            Process.Start(new ProcessStartInfo(logDirectory) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            status.Text = "打开日志目录失败：" + e.Message;
+        }
     }
 }

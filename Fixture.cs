@@ -484,6 +484,7 @@ internal static class Fixture
                 routedTool.InputSchema.GetProperty("properties").TryGetProperty(McpBridge.AgentArgumentName, out _) &&
                 routedTool.Description!.Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal) &&
                 McpBridge.NormalizeAgentId("lane-6") == "lane-6" && McpBridge.MaxParallelAgents == 6 &&
+                McpBridge.AgentArguments(["--app", "desktop"], "lane-2").SequenceEqual(["--app", "desktop", "--agent", "PenAccountSwitcher-lane-2"]) &&
                 McpBridge.TargetTool(targetUri).Description!.Contains(targetUri, StringComparison.Ordinal) &&
                 ((TextContentBlock)targetResult.Content.Single()).Text.Contains(targetUri, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&
@@ -494,6 +495,14 @@ internal static class Fixture
             var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17, "lane-2");
             Check(logSample.Display.Contains("192.168.1.20") && logSample.Display.Contains("POST") && logSample.Display.Contains("401") &&
                 logSample.Display.Contains("agent=lane-2") && !logSample.Display.Contains(stableToken), "proxy request log formatting");
+            string proxyLogDirectory = Path.Combine(temp.FullName, "proxy-logs");
+            McpProxyLog.Append("[10:20:30] first", proxyLogDirectory, new DateTimeOffset(2026, 12, 2, 10, 20, 30, TimeSpan.FromHours(8)));
+            string proxyLogPath = McpProxyLog.Append("[10:21:30] agent=lane-2", proxyLogDirectory,
+                new DateTimeOffset(2026, 12, 2, 10, 21, 30, TimeSpan.FromHours(8)));
+            Check(File.Exists(proxyLogPath) && McpProxyLog.LoadRecent(1, proxyLogDirectory).Single().Contains("agent=lane-2", StringComparison.Ordinal),
+                "proxy log persistence and recent history");
+            McpProxyLog.Clear(proxyLogDirectory);
+            Check(!Directory.EnumerateFiles(proxyLogDirectory, "mcp-proxy-*.log").Any(), "proxy log clear");
             logs.Add("PASS MCP proxy settings, stable token, target discovery and six-lane agent routing guidance");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true, 7);

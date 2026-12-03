@@ -258,6 +258,24 @@ internal sealed class McpBridge : IAsyncDisposable
         return value;
     }
 
+    internal static string[] AgentArguments(IReadOnlyList<string> arguments, string agentId)
+    {
+        string name = "PenAccountSwitcher-" + NormalizeAgentId(agentId);
+        var result = arguments.ToList();
+        int index = result.FindIndex(value => string.Equals(value, "--agent", StringComparison.OrdinalIgnoreCase));
+        if (index >= 0)
+        {
+            if (index + 1 < result.Count) result[index + 1] = name;
+            else result.Add(name);
+        }
+        else
+        {
+            result.Add("--agent");
+            result.Add(name);
+        }
+        return result.ToArray();
+    }
+
     internal static Tool TargetTool(string? targetUri) => new()
     {
         Name = TargetToolName,
@@ -341,7 +359,7 @@ internal sealed class McpBridge : IAsyncDisposable
                 client ??= await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
                 {
                     Command = command,
-                    Arguments = arguments.ToArray(),
+                    Arguments = AgentArguments(arguments, agentId),
                     Name = "pencil-" + agentId
                 }), cancellationToken: ct).ConfigureAwait(false);
                 return await action(client, ct).ConfigureAwait(false);
