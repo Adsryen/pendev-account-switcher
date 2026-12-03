@@ -89,11 +89,17 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     internal async Task<VerificationCodeResult> WaitForCodeResultAsync(CancellationToken cancellationToken)
     {
         DateTimeOffset? codeGone = null;
+        DateTimeOffset? profileSeen = null;
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(35);
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"]')", cancellationToken))
-                return VerificationCodeResult.ProfileRequired;
+            if (await EvaluateBooleanAsync(DeviceAuthorizationReadyScript(), cancellationToken)) return VerificationCodeResult.Accepted;
+            if (await EvaluateBooleanAsync(ProfileRequiredScript(), cancellationToken))
+            {
+                profileSeen ??= DateTimeOffset.UtcNow;
+                if (DateTimeOffset.UtcNow - profileSeen > TimeSpan.FromSeconds(1.2)) return VerificationCodeResult.ProfileRequired;
+            }
+            else profileSeen = null;
             if (await EvaluateBooleanAsync(CodeRejectedScript(), cancellationToken)) return VerificationCodeResult.Expired;
             bool codeVisible = await EvaluateBooleanAsync(CodeSelector, cancellationToken);
             if (!codeVisible)
@@ -107,6 +113,25 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         throw new TimeoutException("验证码提交后页面没有继续。" + await PageStatusAsync(cancellationToken));
     }
 
+    internal async Task<bool> ConfirmProfileRequirementAsync(CancellationToken cancellationToken)
+    {
+        DateTimeOffset? profileSeen = null;
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await EvaluateBooleanAsync(DeviceAuthorizationReadyScript(), cancellationToken)) return false;
+            if (await EvaluateBooleanAsync(ProfileRequiredScript(), cancellationToken))
+            {
+                profileSeen ??= DateTimeOffset.UtcNow;
+                if (DateTimeOffset.UtcNow - profileSeen > TimeSpan.FromSeconds(1.2)) return true;
+            }
+            else profileSeen = null;
+            if (await EvaluateBooleanAsync("!location.pathname.startsWith('/login')", cancellationToken)) return false;
+            await Task.Delay(300, cancellationToken);
+        }
+        throw new TimeoutException("验证码通过后页面状态复检超时。" + await PageStatusAsync(cancellationToken));
+    }
+
     internal async Task RequestNewCodeAsync(CancellationToken cancellationToken)
     {
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(45);
@@ -118,20 +143,35 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         throw new TimeoutException("验证码已失效，Chrome 页面没有提供可用的重新获取按钮。" + await PageStatusAsync(cancellationToken));
     }
 
-    internal async Task SubmitProfileAsync(string displayName, string password, CancellationToken cancellationToken)
+    internal async Task<bool> SubmitProfileAsync(string displayName, string password, CancellationToken cancellationToken)
     {
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            await FillProfileFieldAsync(false, displayName, cancellationToken);
-            await FillProfileFieldAsync(true, password, cancellationToken);
+            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (!await FillProfileFieldAsync(false, displayName, cancellationToken)) return false;
+            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (!await FillProfileFieldAsync(true, password, cancellationToken)) return false;
+            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
             if (!await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken))
+            {
+                if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
                 throw new InvalidOperationException("Chrome 页面没有保留姓名或账号密码输入值。");
-            await EvaluateAsync(ProfileSubmitScript(displayName, password), cancellationToken, true);
+            }
+            try
+            {
+                await EvaluateAsync(ProfileSubmitScript(displayName, password), cancellationToken, true);
+            }
+            catch (InvalidOperationException)
+            {
+                if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+                throw;
+            }
             var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(18);
             var submittedAt = DateTimeOffset.UtcNow;
             while (DateTimeOffset.UtcNow < deadline)
             {
-                if (!await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"],input[type=\"password\"]')", cancellationToken)) return;
+                if (await DeviceAuthorizationReadyAsync(cancellationToken)) return true;
+                if (!await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"],input[type=\"password\"]')", cancellationToken)) return true;
                 bool retained = await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken);
                 if (!retained && DateTimeOffset.UtcNow - submittedAt > TimeSpan.FromSeconds(2)) break;
                 await Task.Delay(350, cancellationToken);
@@ -141,14 +181,31 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         throw new TimeoutException("姓名和密码提交后账号创建没有完成。" + await PageStatusAsync(cancellationToken));
     }
 
-    private async Task FillProfileFieldAsync(bool password, string value, CancellationToken cancellationToken)
+    private async Task<bool> FillProfileFieldAsync(bool password, string value, CancellationToken cancellationToken)
     {
-        await EvaluateAsync(ProfileFocusScript(password), cancellationToken, true);
+        if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+        try
+        {
+            await EvaluateAsync(ProfileFocusScript(password), cancellationToken, true);
+        }
+        catch (InvalidOperationException)
+        {
+            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            throw;
+        }
+        if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
         using (await CommandAsync("Input.insertText", new { text = value }, cancellationToken)) { }
         await Task.Delay(180, cancellationToken);
         if (!await EvaluateBooleanAsync(ProfileFieldValueScript(password, value), cancellationToken))
+        {
+            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
             throw new InvalidOperationException(password ? "Chrome 页面账号密码填充失败。" : "Chrome 页面姓名填充失败。");
+        }
+        return true;
     }
+
+    private async Task<bool> DeviceAuthorizationReadyAsync(CancellationToken cancellationToken) =>
+        await EvaluateBooleanAsync(DeviceAuthorizationReadyScript(), cancellationToken);
 
     internal async Task<string> CompleteDeviceAuthorizationAsync(Uri verificationUri, CancellationToken cancellationToken)
     {
@@ -226,6 +283,18 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "const target=controls.find(x=>/(重新获取|重新发送|再次发送|获取新验证码|resend|send again|get new code)/i.test((x.innerText||x.textContent||'').trim()));" +
         "if(!target)return false;target.click();return true;})()";
 
+    internal static string ProfileRequiredScript() =>
+        "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled&&!x.readOnly;const inputs=[...document.querySelectorAll('input')].filter(visible);" +
+        "const password=inputs.find(x=>x.autocomplete==='new-password'||x.type==='password');" +
+        "const name=inputs.find(x=>x.autocomplete==='name'||x.name==='realName'||x.id?.toLowerCase().includes('name'))||inputs.find(x=>x.type!=='password'&&x.type!=='email'&&x.type!=='hidden');" +
+        "return !!name&&!!password;})()";
+
+    internal static string DeviceAuthorizationReadyScript() =>
+        "(()=>{if(!location.pathname.startsWith('/login/device'))return false;const visible=x=>x.getClientRects().length>0&&!x.disabled;" +
+        "if([...document.querySelectorAll('input')].some(visible))return false;const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
+        "return controls.some(x=>/(authorize|approve|allow|confirm|connect|continue|授权|批准|允许|确认|连接|继续)/i.test((x.innerText||x.textContent||'').trim()))||" +
+        "new RegExp(" + JsonSerializer.Serialize(DeviceCompletionPattern + "|" + DeviceSignedInPattern) + ",'i').test((document.body?.innerText||'').replace(/\\s+/g,' '));})()";
+
     internal static string ProfileFocusScript(bool password) =>
         "(()=>{const inputs=[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0&&!x.disabled&&!x.readOnly);" +
         "const input=" + (password
@@ -256,11 +325,11 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "const text=(document.body?.innerText||'').replace(/\\s+/g,' ').trim();" +
         "if(path==='/login'||document.querySelector('#otp-email,input[type=email]'))return JSON.stringify({action:'login',url:location.href});" +
         "const explicitComplete=new RegExp(" + JsonSerializer.Serialize(DeviceCompletionPattern) + ",'i').test(text);" +
-        "const signedInComplete=path.startsWith('/login/device')&&![...document.querySelectorAll('input')].some(visible)&&new RegExp(" + JsonSerializer.Serialize(DeviceSignedInPattern) + ",'i').test(text);" +
-        "if(explicitComplete||signedInComplete)return JSON.stringify({action:'complete',url:location.href});" +
         "if(!path.startsWith('/login/device'))return JSON.stringify({action:'complete',url:location.href});" +
         "const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
         "const target=controls.find(x=>/(authorize|approve|allow|confirm|connect|continue|授权|批准|允许|确认|连接|继续)/i.test((x.innerText||x.textContent||'').trim()));" +
+        "const signedInComplete=![...document.querySelectorAll('input')].some(visible)&&!target&&new RegExp(" + JsonSerializer.Serialize(DeviceSignedInPattern) + ",'i').test(text);" +
+        "if(explicitComplete||signedInComplete)return JSON.stringify({action:'complete',url:location.href});" +
         (click ? "if(target){const label=(target.innerText||target.textContent||'').trim();target.click();return JSON.stringify({action:'clicked',label,url:location.href});}" : "") +
         "return JSON.stringify({action:'waiting',label:target?(target.innerText||target.textContent||'').trim():'',url:location.href,text:text.slice(0,240)});})()";
 

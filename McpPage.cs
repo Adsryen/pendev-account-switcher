@@ -10,15 +10,18 @@ internal sealed class McpPage : WorkspacePage
 {
     private readonly Func<LocalMcpConfig> detect;
     private readonly Action<string> copy;
-    private readonly ProductTextBox preview = new() { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Both, WordWrap = false, BorderStyle = BorderStyle.None, Dock = DockStyle.Fill, Font = new Font("Consolas", 9f), TabStop = true, AccessibleName = "本机配置 JSON" };
+    private readonly ProductScrollTextBox preview = new("本机配置 JSON") { Dock = DockStyle.Fill, Font = new Font("Consolas", 9f) };
     private readonly Label source = Caption(), status = Caption(), help = Caption();
     private readonly ProductComboBox listen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 126, AccessibleName = "监听地址" };
-    private readonly NumericUpDown port = new() { Minimum = 1024, Maximum = 65535, Value = 17834, Width = 80, AccessibleName = "监听端口" };
+    private readonly ProductNumericUpDown port = new() { Minimum = 1024, Maximum = 65535, Value = 17834, Width = 80, AccessibleName = "监听端口" };
     private readonly ProductComboBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
     private readonly ProductTextBox token = new() { Dock = DockStyle.Fill, ReadOnly = true, UseSystemPasswordChar = true, PlaceholderText = "尚未生成", AccessibleName = "代理令牌" };
+    private readonly ProductScrollTextBox proxyLog = new("MCP 代理调用日志") { Dock = DockStyle.Top, Height = 118, BackColor = Look.Code, ForeColor = Look.Ink, Font = new Font("Consolas", 8.5f) };
     private readonly ProductToggle autoStart = new() { Text = "程序运行后自动启动 MCP 代理", AccessibleName = "自动启动 MCP 代理", Margin = new Padding(0, 2, 0, 0) };
     private readonly ActionButton local = Action("复制配置", "copy", 108, true), toggle = Action("启动代理", "plug", 110, true), remote = Action("复制代理配置", "copy", 146),
-        tokenAction = Action("生成令牌", "refresh", 108), copyToken = Action("复制令牌", "copy", 106), showToken = Action("显示", "eye", 80);
+        tokenAction = Action("生成令牌", "refresh", 108), copyToken = Action("复制令牌", "copy", 106), showToken = Action("显示", "eye", 80),
+        clearProxyLog = Action("清空日志", "close", 102);
+    private readonly Queue<string> proxyLogLines = new();
     private readonly string settingsFile;
     private McpBridge? service;
     private string? proxyToken;
@@ -66,7 +69,10 @@ internal sealed class McpPage : WorkspacePage
         var tokenFrame = new InputFrame(token) { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 10, 0) };
         tokenAction.Margin = copyToken.Margin = new Padding(0, 4, 8, 0); showToken.Margin = new Padding(0, 4, 0, 0);
         tokenFields.Controls.Add(tokenFrame, 0, 1); tokenFields.Controls.Add(tokenAction, 1, 1); tokenFields.Controls.Add(copyToken, 2, 1); tokenFields.Controls.Add(showToken, 3, 1);
-        Append(proxy, tokenFields, 8); Append(proxy, Row(toggle, remote)); Append(proxy, status);
+        Append(proxy, tokenFields, 8); Append(proxy, Row(toggle, remote)); Append(proxy, status, 8);
+        Append(proxy, Caption("调用日志", 8.5f, true), 5);
+        var proxyLogFrame = new InputFrame(proxyLog) { Dock = DockStyle.Top, Height = 132 }; Append(proxy, proxyLogFrame, 4);
+        Append(proxy, Row(clearProxyLog), 0);
         local.Click += (_, _) => Copy(preview.Text, source, "已复制本机配置。");
         refresh.Click += (_, _) => RefreshLocal();
         listen.SelectedIndexChanged += (_, _) => ResetAddress();
@@ -85,6 +91,7 @@ internal sealed class McpPage : WorkspacePage
             token.UseSystemPasswordChar = !token.UseSystemPasswordChar;
             showToken.Text = token.UseSystemPasswordChar ? "显示" : "隐藏";
         };
+        clearProxyLog.Click += (_, _) => { proxyLogLines.Clear(); proxyLog.Clear(); };
         remote.Enabled = false;
         status.Text = "代理已停止";
         ApplySettings();
@@ -265,15 +272,17 @@ internal sealed class McpPage : WorkspacePage
         toggle.Enabled = remote.Enabled = tokenAction.Enabled = copyToken.Enabled = showToken.Enabled = listen.Enabled = port.Enabled = address.Enabled = false;
         try
         {
-            if (service != null) { await Stop(); status.Text = "代理已停止，访问令牌保持不变。"; }
+            if (service != null) { await Stop(); status.Text = "代理已停止，访问令牌保持不变。"; AppendProxyLog("MCP 代理已停止。"); }
             else
             {
                 if (proxyToken == null) { status.Text = "请先生成访问令牌。"; return; }
                 var config = detect();
                 if (config.Command == null) { status.Text = config.Message; return; }
                 Uri? published = listen.SelectedIndex == 1 ? ClientEndpoint(address.Text) : null;
-                service = await McpBridge.Start(config.Command, LocalMcpConfig.Arguments, (int)port.Value, proxyToken, published);
+                service = await McpBridge.Start(config.Command, LocalMcpConfig.Arguments, (int)port.Value, proxyToken, published,
+                    call => AppendProxyLog(call.Display));
                 status.Text = $"正在监听 {listen.Text}:{port.Value}　·　{service.Endpoint}";
+                AppendProxyLog($"MCP 代理已启动：{service.Endpoint}");
             }
         }
         catch (Exception e) { status.Text = e.GetBaseException().Message; }
@@ -300,4 +309,23 @@ internal sealed class McpPage : WorkspacePage
         if (active != null) await active.DisposeAsync();
     }
     internal async Task Shutdown() { await change; await Stop(); }
+
+    private void AppendProxyLog(string value)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(() => AppendProxyLog(value)); } catch (InvalidOperationException) { }
+            return;
+        }
+        string line = value.StartsWith("[", StringComparison.Ordinal) ? value : $"[{DateTime.Now:HH:mm:ss}] {value}";
+        proxyLogLines.Enqueue(line);
+        if (proxyLogLines.Count > 400)
+        {
+            proxyLogLines.Dequeue();
+            proxyLog.Text = string.Join(Environment.NewLine, proxyLogLines) + Environment.NewLine;
+        }
+        else proxyLog.AppendText(line + Environment.NewLine);
+        proxyLog.ScrollToEnd();
+    }
 }

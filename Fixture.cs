@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Net;
+using System.Reflection;
 using System.Text;
 
 namespace PenAccounts;
@@ -92,17 +93,24 @@ internal static class Fixture
                 var nav = components.OfType<Button>().Single(x => x.Text == "MCP");
                 nav.PerformClick();
                 var page = Descendants(form).OfType<McpPage>().Single();
-                var configPreview = Descendants(page).OfType<ProductTextBox>().Single(box => box.AccessibleName == "本机配置 JSON");
-                Check(configPreview.ScrollBars == ScrollBars.Both && !configPreview.WordWrap, "MCP config preview scrolling");
+                var configPreview = Descendants(page).OfType<ProductScrollTextBox>().Single(box => box.AccessibleName == "本机配置 JSON");
+                Check(!configPreview.WordWrap && Descendants(configPreview).OfType<SlimScrollBar>().Count() == 2 &&
+                    Descendants(configPreview).OfType<SlimScrollBar>().Any(scroll => scroll.Horizontal), "MCP config preview scrolling");
                 Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
                 var bind = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "监听地址");
                 var clientAddress = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "客户端连接地址");
+                var listenPort = Descendants(page).OfType<ProductNumericUpDown>().Single(number => number.AccessibleName == "监听端口");
                 var tokenBox = Descendants(page).OfType<ProductTextBox>().Single(box => box.AccessibleName == "代理令牌");
                 var tokenButton = Descendants(page).OfType<Button>().Single(button => button.Text == "生成令牌");
+                Check(bind.DrawMode == DrawMode.OwnerDrawFixed && bind.FlatStyle == FlatStyle.Flat && !bind.IntegralHeight,
+                    "product combo box chrome");
+                Check(listenPort.BorderStyle == BorderStyle.FixedSingle, "product numeric input chrome");
                 Check(tokenBox.TextLength == 0 &&
                     Descendants(page).OfType<Button>().Any(button => button.Text == "复制令牌") &&
                     Descendants(page).OfType<Button>().Any(button => button.Text == "显示") &&
                     Descendants(page).OfType<CheckBox>().Any(button => button.AccessibleName == "自动启动 MCP 代理"), "proxy token and auto-start controls");
+                Check(Descendants(page).OfType<ProductScrollTextBox>().Any(box => box.AccessibleName == "MCP 代理调用日志") &&
+                    Descendants(page).OfType<Button>().Any(button => button.Text == "清空日志"), "proxy request log controls");
                 tokenButton.PerformClick();
                 string firstToken = tokenBox.Text;
                 Check(McpBridge.IsValidToken(firstToken) && McpProxySettings.Load(uiMcpFile).Token == firstToken && tokenButton.Text == "轮转令牌", "manual proxy token generation");
@@ -137,8 +145,9 @@ internal static class Fixture
                 registrationNav.PerformClick();
                 var registration = Descendants(form).OfType<RegistrationPage>().Single();
                 Check(registration.Visible && registrationNav.SelectedTab && form.OwnedForms.Length == 0, "inline registration page");
-                var registrationLog = Descendants(registration).OfType<ProductTextBox>().Single(box => box.AccessibleName == "注册日志");
-                Check(registrationLog.ScrollBars == ScrollBars.Both && !registrationLog.WordWrap, "registration log scrolling");
+                var registrationLog = Descendants(registration).OfType<ProductScrollTextBox>().Single(box => box.AccessibleName == "注册日志");
+                Check(!registrationLog.WordWrap && Descendants(registrationLog).OfType<SlimScrollBar>().Count() == 2 &&
+                    Descendants(registrationLog).OfType<SlimScrollBar>().Any(scroll => scroll.Horizontal), "registration log scrolling");
                 int narrowDomainWidth = 0, wideDomainWidth = 0;
                 foreach (var size in new[] { form.MinimumSize, new Size(1120, 740) })
                 {
@@ -271,7 +280,7 @@ internal static class Fixture
                 dialog.Controls.Add(new McpPage(() => detected, text => copied = text, Path.Combine(temp.FullName, "dialog-mcp-proxy.json")));
                 dialog.Opacity = 0; dialog.ShowInTaskbar = false; dialog.Show();
                 Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").PerformClick();
-                Check(copied == detected.Json && copied == Descendants(dialog).OfType<TextBox>().Single(c => c.AccessibleName == "本机配置 JSON").Text, "copy differs from preview");
+                Check(copied == detected.Json && copied == Descendants(dialog).OfType<ProductScrollTextBox>().Single(c => c.AccessibleName == "本机配置 JSON").Text, "copy differs from preview");
             }
             var missing = LocalMcpConfig.Resolve(overrideExe + ".missing", install, install);
             Check(missing.Json == null && missing.Message.Contains("PEN_MCP_EXE"), "missing override");
@@ -380,6 +389,9 @@ internal static class Fixture
                 autoStartForm.Close();
             }
             Check(McpBridge.IsValidToken(stableToken) && McpBridge.GenerateToken() != stableToken, "proxy token generation");
+            var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17);
+            Check(logSample.Display.Contains("192.168.1.20") && logSample.Display.Contains("POST") && logSample.Display.Contains("401") &&
+                !logSample.Display.Contains(stableToken), "proxy request log formatting");
             logs.Add("PASS MCP proxy settings, protected stable token, rotation source and startup toggle");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true);
@@ -444,8 +456,10 @@ internal static class Fixture
                 ChromeCdpClient.DeviceAuthorizationScript(true).Contains("/login/device") &&
                 ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录 返回 pen.dev app，它会自动完成登录。", false) &&
                 !ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录", true) &&
+                typeof(ChromeCdpClient).GetMethod("SubmitProfileAsync", BindingFlags.Instance | BindingFlags.NonPublic)?.ReturnType == typeof(Task<bool>) &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
+                ChromeCdpClient.ProfileRequiredScript().Contains("getClientRects") && ChromeCdpClient.DeviceAuthorizationReadyScript().Contains("/login/device") &&
                 ChromeCdpClient.ProfileFocusScript(false).Contains("InputEvent") && ChromeCdpClient.ProfileFocusScript(true).Contains("new-password") &&
                 ChromeCdpClient.ProfileFieldValueScript(false, "Pen User").Contains("Pen User") &&
                 ChromeCdpClient.ProfileSubmitScript("Pen User", "FixturePass2468").Contains("创建账号") &&

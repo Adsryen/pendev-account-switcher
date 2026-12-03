@@ -9,9 +9,8 @@ internal sealed class RegistrationPage : WorkspacePage
     private readonly Action completed;
     private readonly ProductTextBox apiBase = Field("临时邮箱 API 地址"), adminKey = Field("管理员密钥（可留空）", true),
         sitePassword = Field("站点密码（可留空）", true), currentEmail = Field("等待创建邮箱"),
-        displayName = Field("注册显示名称"), accountPassword = Field("注册账号密码", true), log = new() {
-            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Height = 116, Dock = DockStyle.Top,
-            BorderStyle = BorderStyle.None, BackColor = Look.Code, ForeColor = Look.Ink, Font = Look.Font(8.75f), AccessibleName = "注册日志" };
+        displayName = Field("注册显示名称"), accountPassword = Field("注册账号密码", true);
+    private readonly ProductScrollTextBox log = new("注册日志") { Height = 116, Dock = DockStyle.Top, BackColor = Look.Code, ForeColor = Look.Ink, Font = Look.Font(8.75f) };
     private readonly ProductComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Dock = DockStyle.Top, AccessibleName = "邮箱域名" };
     private readonly CheckBox randomDomain = new() {
         AutoSize = true, Text = "每次注册随机使用一个邮箱后缀", AccessibleName = "随机邮箱后缀", Margin = new Padding(0, 2, 0, 0) };
@@ -170,11 +169,20 @@ internal sealed class RegistrationPage : WorkspacePage
             }
             if (codeResult == VerificationCodeResult.Expired) throw new InvalidOperationException("连续三次验证码均已失效，请重新开始注册。");
             bool needsProfile = codeResult == VerificationCodeResult.ProfileRequired;
+            bool profileSubmitted = false;
+            if (needsProfile)
+            {
+                SetStage("正在复检账号创建页面");
+                needsProfile = await chrome.ConfirmProfileRequirementAsync(cancellation.Token);
+                if (!needsProfile) AppendLog("复检确认账号已创建，直接进入设备授权确认。");
+            }
             if (needsProfile)
             {
                 SetStage("正在填写姓名并设置账号密码");
-                await chrome.SubmitProfileAsync(registrationName, registrationPassword, cancellation.Token);
-                AppendLog("姓名和账号密码已提交。");
+                profileSubmitted = await chrome.SubmitProfileAsync(registrationName, registrationPassword, cancellation.Token);
+                AppendLog(profileSubmitted
+                    ? "姓名和账号密码已提交。"
+                    : "资料填写期间账号已自动创建，继续设备授权确认。");
             }
             SetStage("账号已创建，正在返回设备授权页");
             string authorizationResult = await chrome.CompleteDeviceAuthorizationAsync(device.VerificationUri, cancellation.Token);
@@ -184,7 +192,7 @@ internal sealed class RegistrationPage : WorkspacePage
             AppendLog("Pen 设备授权成功，已取得桌面会话。");
             SetStage("正在保存 Pen 会话与账号记录");
             bool keptCurrent = penRunning();
-            var slot = store.ImportSession(session.Email, session.SessionToken, needsProfile ? registrationPassword : null);
+            var slot = store.ImportSession(session.Email, session.SessionToken, profileSubmitted ? registrationPassword : null);
             currentEmail.Text = session.Email; result.Text = $"账号 {slot.Name} 已保存，可在账号库中快速切换。";
             AppendLog(keptCurrent ? "注册完成，新账号已归档；当前运行中的 Pen 会话保持不变。" : "注册完成，会话已写入并归档。");
             stage.Text = "注册完成"; completed(); PrepareNextCredentials();
@@ -203,8 +211,7 @@ internal sealed class RegistrationPage : WorkspacePage
     {
         if (InvokeRequired) { BeginInvoke(() => AppendLog(value)); return; }
         log.AppendText($"[{DateTime.Now:HH:mm:ss}] {value}{Environment.NewLine}");
-        log.SelectionStart = log.TextLength;
-        log.ScrollToCaret();
+        log.ScrollToEnd();
     }
     private void ShowError(Exception e) { stage.Text = "操作失败"; AppendLog(e.Message); MessageBox.Show(this, e.Message, "自动注册", MessageBoxButtons.OK, MessageBoxIcon.Error); }
     private void SetBusy(bool value, bool registration)

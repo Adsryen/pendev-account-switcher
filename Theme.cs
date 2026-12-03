@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
 namespace PenAccounts;
@@ -193,6 +194,154 @@ internal sealed class ProductTextBox : TextBox
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 }
 
+internal sealed class ProductScrollTextBox : RoundedPanel
+{
+    private const int EmGetScrollPos = 0x04DD;
+    private const int EmSetScrollPos = 0x04DE;
+    private readonly RichTextBox editor;
+    private readonly SlimScrollBar vertical = new();
+    private readonly SlimScrollBar horizontal = new() { Horizontal = true };
+    private bool arranging, syncing;
+    private string content = "";
+
+    internal ProductScrollTextBox(string accessibleName)
+    {
+        AccessibleName = accessibleName;
+        BackColor = Look.Code;
+        ForeColor = Look.Ink;
+        editor = new RichTextBox {
+            AccessibleName = accessibleName,
+            BorderStyle = BorderStyle.None,
+            DetectUrls = false,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = RichTextBoxScrollBars.None,
+            WordWrap = false,
+            BackColor = Look.Code,
+            ForeColor = Look.Ink,
+            Font = Look.Font(8.75f),
+            TabStop = true
+        };
+        vertical.AccessibleName = accessibleName + "纵向滚动条";
+        horizontal.AccessibleName = accessibleName + "横向滚动条";
+        vertical.ValueChanged += (_, _) => ApplyScroll();
+        horizontal.ValueChanged += (_, _) => ApplyScroll();
+        editor.TextChanged += (_, _) => RefreshMetrics();
+        editor.VScroll += (_, _) => SyncScrollBars();
+        editor.HScroll += (_, _) => SyncScrollBars();
+        editor.SelectionChanged += (_, _) => SyncScrollBars();
+        Controls.Add(editor);
+        Controls.Add(vertical);
+        Controls.Add(horizontal);
+    }
+
+    [AllowNull]
+    public override string Text
+    {
+        get => content;
+        set
+        {
+            content = value ?? "";
+            if (editor != null) { editor.Text = content; RefreshMetrics(); }
+        }
+    }
+
+    internal bool WordWrap => editor.WordWrap;
+    internal bool HasVerticalScrollBar => vertical.Visible;
+    internal bool HasHorizontalScrollBar => horizontal.Visible;
+    internal void Clear() { content = ""; editor.Clear(); }
+    internal void AppendText(string value) { content += value; editor.AppendText(value); }
+    internal void ScrollToEnd()
+    {
+        editor.SelectionStart = editor.TextLength;
+        editor.ScrollToCaret();
+        SyncScrollBars();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        if (editor != null) { editor.Font = Font; RefreshMetrics(); }
+    }
+
+    protected override void OnBackColorChanged(EventArgs e)
+    {
+        base.OnBackColorChanged(e);
+        if (editor != null) editor.BackColor = BackColor;
+    }
+
+    protected override void OnForeColorChanged(EventArgs e)
+    {
+        base.OnForeColorChanged(e);
+        if (editor != null) editor.ForeColor = ForeColor;
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        RefreshMetrics();
+    }
+
+    private void RefreshMetrics()
+    {
+        if (arranging || editor == null || Width <= 0 || Height <= 0) return;
+        arranging = true;
+        try
+        {
+            int bar = this.U(11), gap = this.U(2), contentWidth = this.U(8), lineHeight = Math.Max(1,
+                TextRenderer.MeasureText("Ag", editor.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height);
+            foreach (string line in editor.Lines)
+                contentWidth = Math.Max(contentWidth, TextRenderer.MeasureText(line.Length == 0 ? " " : line, editor.Font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + this.U(8));
+            int contentHeight = Math.Max(lineHeight, editor.Lines.Length * lineHeight + this.U(5));
+            bool showH = contentWidth > Width;
+            bool showV = contentHeight > Height - (showH ? bar + gap : 0);
+            showH = contentWidth > Width - (showV ? bar + gap : 0);
+            showV = contentHeight > Height - (showH ? bar + gap : 0);
+            int editorWidth = Math.Max(1, Width - (showV ? bar + gap : 0));
+            int editorHeight = Math.Max(1, Height - (showH ? bar + gap : 0));
+            editor.Bounds = new Rectangle(0, 0, editorWidth, editorHeight);
+            vertical.Bounds = new Rectangle(editorWidth + gap, 0, bar, editorHeight);
+            horizontal.Bounds = new Rectangle(0, editorHeight + gap, editorWidth, bar);
+            vertical.Visible = showV;
+            horizontal.Visible = showH;
+            vertical.LargeChange = editorHeight;
+            horizontal.LargeChange = editorWidth;
+            vertical.Maximum = Math.Max(0, contentHeight - editorHeight);
+            horizontal.Maximum = Math.Max(0, contentWidth - editorWidth);
+            SyncScrollBars();
+        }
+        finally { arranging = false; }
+    }
+
+    private void ApplyScroll()
+    {
+        if (syncing || !editor.IsHandleCreated) return;
+        var point = new NativePoint(horizontal.Value, vertical.Value);
+        SendMessage(editor.Handle, EmSetScrollPos, IntPtr.Zero, ref point);
+        editor.Invalidate();
+    }
+
+    private void SyncScrollBars()
+    {
+        if (!editor.IsHandleCreated || syncing) return;
+        syncing = true;
+        try
+        {
+            var point = new NativePoint();
+            SendMessage(editor.Handle, EmGetScrollPos, IntPtr.Zero, ref point);
+            horizontal.Value = point.X;
+            vertical.Value = point.Y;
+        }
+        finally { syncing = false; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { internal int X, Y; internal NativePoint(int x, int y) { X = x; Y = y; } }
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref NativePoint lParam);
+}
+
 internal sealed class InputFrame : RoundedPanel
 {
     internal Control Editor { get; }
@@ -214,7 +363,7 @@ internal sealed class InputFrame : RoundedPanel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (Editor is TextBoxBase box && box.Multiline)
+        if (Editor is TextBoxBase { Multiline: true } || Editor is ProductScrollTextBox)
             Editor.Bounds = new Rectangle(this.U(9), this.U(7), Math.Max(1, Width - this.U(18)), Math.Max(1, Height - this.U(14)));
         else
             Editor.Bounds = new Rectangle(this.U(9), Math.Max(this.U(3), (Height - Editor.PreferredSize.Height) / 2), Math.Max(1, Width - this.U(18)), Editor.PreferredSize.Height);
@@ -230,14 +379,47 @@ internal sealed class InputFrame : RoundedPanel
 
 internal sealed class ProductComboBox : ComboBox
 {
+    private const int WmPaint = 0x000F;
+    private const int WmNcPaint = 0x0085;
+    private const int WmCtlColorEdit = 0x0133;
+    private const int WmCtlColorListBox = 0x0134;
+    private const int WmCtlColorStatic = 0x0138;
+    private bool arrowHot;
+    private IntPtr backgroundBrush;
+    private int backgroundBrushColor;
+
     internal ProductComboBox()
     {
         Font = Look.Font(9.25f);
         FlatStyle = FlatStyle.Flat;
         DrawMode = DrawMode.OwnerDrawFixed;
         ItemHeight = 25;
+        IntegralHeight = false;
+        DropDownHeight = 202;
         BackColor = Color.White;
         ForeColor = Look.Ink;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyTheme();
+    }
+
+    internal void ApplyTheme()
+    {
+        if (!IsHandleCreated) return;
+        string comboTheme = Appearance.Dark ? "DarkMode_CFD" : "CFD";
+        SetWindowTheme(Handle, comboTheme, null);
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
+        if (GetComboBoxInfo(Handle, ref info))
+        {
+            if (info.EditHandle != IntPtr.Zero) SetWindowTheme(info.EditHandle, "", "");
+            if (info.ListHandle != IntPtr.Zero) SetWindowTheme(info.ListHandle, Appearance.Dark ? "DarkMode_Explorer" : "Explorer", null);
+        }
+        BackColor = Appearance.Fill(Color.White);
+        ForeColor = Appearance.Ink(Look.Ink);
+        Invalidate();
     }
 
     internal void UpdateDropDownWidth()
@@ -253,7 +435,20 @@ internal sealed class ProductComboBox : ComboBox
     {
         UpdateDropDownWidth();
         base.OnDropDown(e);
+        ApplyTheme();
+        Invalidate();
     }
+
+    protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); Invalidate(); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        bool next = ButtonBounds().Contains(e.Location);
+        if (arrowHot != next) { arrowHot = next; Invalidate(); }
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); arrowHot = false; Invalidate(); }
 
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
@@ -264,8 +459,152 @@ internal sealed class ProductComboBox : ComboBox
         TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font,
             new Rectangle(e.Bounds.X + this.U(8), e.Bounds.Y, e.Bounds.Width - this.U(12), e.Bounds.Height),
             Appearance.Ink(selected ? Look.Purple : Look.Ink), TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-        if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
+        if ((e.State & DrawItemState.Focus) != 0)
+        {
+            var focus = e.Bounds; focus.Inflate(-this.U(3), -this.U(2));
+            ControlPaint.DrawFocusRectangle(e.Graphics, focus, Appearance.Ink(Look.Purple), Appearance.Fill(selected ? Look.Lilac : Color.White));
+        }
     }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg is WmCtlColorEdit or WmCtlColorListBox or WmCtlColorStatic)
+        {
+            Color background = Appearance.Fill(Color.White), foreground = Appearance.Ink(Look.Ink);
+            SetBkColor(m.WParam, ColorTranslator.ToWin32(background));
+            SetTextColor(m.WParam, ColorTranslator.ToWin32(foreground));
+            m.Result = ThemeBrush(background);
+            return;
+        }
+        base.WndProc(ref m);
+        if (m.Msg is WmPaint or WmNcPaint && IsHandleCreated && Width > 0 && Height > 0) DrawChrome();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (backgroundBrush != IntPtr.Zero) { DeleteObject(backgroundBrush); backgroundBrush = IntPtr.Zero; }
+        base.Dispose(disposing);
+    }
+
+    private IntPtr ThemeBrush(Color color)
+    {
+        int value = color.ToArgb();
+        if (backgroundBrush != IntPtr.Zero && backgroundBrushColor == value) return backgroundBrush;
+        if (backgroundBrush != IntPtr.Zero) DeleteObject(backgroundBrush);
+        backgroundBrush = CreateSolidBrush(ColorTranslator.ToWin32(color));
+        backgroundBrushColor = value;
+        return backgroundBrush;
+    }
+
+    private Rectangle ButtonBounds()
+    {
+        int width = Math.Max(this.U(30), SystemInformation.VerticalScrollBarWidth + this.U(8));
+        return new Rectangle(Math.Max(0, ClientSize.Width - width), 0, Math.Min(width, ClientSize.Width), ClientSize.Height);
+    }
+
+    private void DrawChrome()
+    {
+        using var graphics = Graphics.FromHwnd(Handle);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var button = ButtonBounds();
+        using (var fill = new SolidBrush(Appearance.Fill(DroppedDown || arrowHot ? Look.Lilac : Color.White)))
+            graphics.FillRectangle(fill, button);
+        using (var divider = new Pen(Appearance.Fill(Look.Edge)))
+            graphics.DrawLine(divider, button.Left, this.U(6), button.Left, Math.Max(this.U(6), Height - this.U(6)));
+        var border = ClientRectangle; border.Width--; border.Height--;
+        using (var outline = new Pen(Appearance.Fill(Focused || DroppedDown ? Look.Purple : Look.Edge)))
+            graphics.DrawRectangle(outline, border);
+        int cx = button.Left + button.Width / 2, cy = button.Top + button.Height / 2;
+        using var arrow = new Pen(Appearance.Ink(DroppedDown ? Look.Purple : Look.Muted), Math.Max(1.4f, DeviceDpi / 96f * 1.4f)) {
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        graphics.DrawLines(arrow, new Point[] { new(cx - this.U(4), cy - this.U(2)), new(cx, cy + this.U(2)), new(cx + this.U(4), cy - this.U(2)) });
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComboBoxInfo
+    {
+        internal int Size;
+        internal Rectangle ItemRect;
+        internal Rectangle ButtonRect;
+        internal int ButtonState;
+        internal IntPtr ComboHandle;
+        internal IntPtr EditHandle;
+        internal IntPtr ListHandle;
+    }
+    [DllImport("user32.dll")] private static extern bool GetComboBoxInfo(IntPtr hwndCombo, ref ComboBoxInfo info);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int colorRef);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr value);
+    [DllImport("gdi32.dll")] private static extern int SetBkColor(IntPtr hdc, int colorRef);
+    [DllImport("gdi32.dll")] private static extern int SetTextColor(IntPtr hdc, int colorRef);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
+}
+
+internal sealed class ProductNumericUpDown : NumericUpDown
+{
+    private const int WmCtlColorEdit = 0x0133;
+    private const int WmCtlColorStatic = 0x0138;
+    private IntPtr backgroundBrush;
+    private int backgroundBrushColor;
+
+    internal ProductNumericUpDown()
+    {
+        Font = Look.Font(9.25f);
+        BackColor = Color.White;
+        ForeColor = Look.Ink;
+        BorderStyle = BorderStyle.FixedSingle;
+    }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyTheme(); }
+
+    internal void ApplyTheme()
+    {
+        BackColor = Appearance.Fill(Color.White);
+        ForeColor = Appearance.Ink(Look.Ink);
+        string theme = Appearance.Dark ? "DarkMode_CFD" : "CFD";
+        if (IsHandleCreated) SetWindowTheme(Handle, theme, null);
+        foreach (Control child in Controls)
+        {
+            child.BackColor = BackColor;
+            child.ForeColor = ForeColor;
+            if (child.IsHandleCreated) SetWindowTheme(child.Handle, child is TextBoxBase ? "" : theme, child is TextBoxBase ? "" : null);
+            child.Invalidate();
+        }
+        Invalidate();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg is WmCtlColorEdit or WmCtlColorStatic)
+        {
+            SetBkColor(m.WParam, ColorTranslator.ToWin32(BackColor));
+            SetTextColor(m.WParam, ColorTranslator.ToWin32(ForeColor));
+            m.Result = ThemeBrush(BackColor);
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (backgroundBrush != IntPtr.Zero) { DeleteObject(backgroundBrush); backgroundBrush = IntPtr.Zero; }
+        base.Dispose(disposing);
+    }
+
+    private IntPtr ThemeBrush(Color color)
+    {
+        int value = color.ToArgb();
+        if (backgroundBrush != IntPtr.Zero && backgroundBrushColor == value) return backgroundBrush;
+        if (backgroundBrush != IntPtr.Zero) DeleteObject(backgroundBrush);
+        backgroundBrush = CreateSolidBrush(ColorTranslator.ToWin32(color));
+        backgroundBrushColor = value;
+        return backgroundBrush;
+    }
+
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int colorRef);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr value);
+    [DllImport("gdi32.dll")] private static extern int SetBkColor(IntPtr hdc, int colorRef);
+    [DllImport("gdi32.dll")] private static extern int SetTextColor(IntPtr hdc, int colorRef);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
 }
 
 internal sealed class SlimScrollBar : Control
@@ -275,6 +614,7 @@ internal sealed class SlimScrollBar : Control
     private int dragOffset;
 
     internal event EventHandler? ValueChanged;
+    internal bool Horizontal { get; init; }
     internal int Maximum { get => maximum; set { maximum = Math.Max(0, value); Value = this.value; Invalidate(); } }
     internal int LargeChange { get => largeChange; set { largeChange = Math.Max(1, value); Invalidate(); } }
     internal int Value
@@ -293,6 +633,7 @@ internal sealed class SlimScrollBar : Control
     internal SlimScrollBar()
     {
         Width = 11;
+        Height = 11;
         Cursor = Cursors.Hand;
         TabStop = false;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -307,13 +648,14 @@ internal sealed class SlimScrollBar : Control
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left || maximum == 0) return;
         var thumb = Thumb();
-        if (thumb.Contains(e.Location)) { dragging = true; dragOffset = e.Y - thumb.Top; Capture = true; }
-        else Value = OffsetFrom(e.Y - thumb.Height / 2);
+        int coordinate = Horizontal ? e.X : e.Y;
+        if (thumb.Contains(e.Location)) { dragging = true; dragOffset = coordinate - (Horizontal ? thumb.Left : thumb.Top); Capture = true; }
+        else Value = OffsetFrom(coordinate - (Horizontal ? thumb.Width : thumb.Height) / 2);
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (dragging) Value = OffsetFrom(e.Y - dragOffset);
+        if (dragging) Value = OffsetFrom((Horizontal ? e.X : e.Y) - dragOffset);
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -326,24 +668,30 @@ internal sealed class SlimScrollBar : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         e.Graphics.Clear(Appearance.Fill(Parent?.BackColor ?? Look.Canvas));
         if (maximum == 0) return;
+        var track = ClientRectangle; track.Inflate(-this.U(2), -this.U(2));
+        Look.Surface(e.Graphics, track, Math.Max(2, (Horizontal ? track.Height : track.Width) / 2f),
+            Appearance.Dark ? Color.FromArgb(48, 46, 58) : Color.FromArgb(234, 231, 240));
         var thumb = Thumb();
-        Look.Surface(e.Graphics, thumb, Math.Max(2, thumb.Width / 2f), over || dragging ? Look.Muted : Look.Edge);
+        Look.Surface(e.Graphics, thumb, Math.Max(2, (Horizontal ? thumb.Height : thumb.Width) / 2f),
+            over || dragging ? Appearance.Ink(Look.Purple) : Appearance.Fill(Look.Purple));
     }
 
     private Rectangle Thumb()
     {
-        int track = Math.Max(1, Height - this.U(4));
-        int thumbHeight = Math.Clamp((int)Math.Round(track * (double)largeChange / (maximum + largeChange)), this.U(28), track);
-        int travel = Math.Max(0, track - thumbHeight);
-        int top = this.U(2) + (maximum == 0 ? 0 : (int)Math.Round(travel * (double)value / maximum));
-        return new Rectangle(this.U(2), top, Math.Max(3, Width - this.U(4)), thumbHeight);
+        int track = Math.Max(1, (Horizontal ? Width : Height) - this.U(4));
+        int thumbLength = Math.Clamp((int)Math.Round(track * (double)largeChange / (maximum + largeChange)), this.U(28), track);
+        int travel = Math.Max(0, track - thumbLength);
+        int offset = this.U(2) + (maximum == 0 ? 0 : (int)Math.Round(travel * (double)value / maximum));
+        return Horizontal
+            ? new Rectangle(offset, this.U(2), thumbLength, Math.Max(3, Height - this.U(4)))
+            : new Rectangle(this.U(2), offset, Math.Max(3, Width - this.U(4)), thumbLength);
     }
 
     private int OffsetFrom(int thumbTop)
     {
-        int track = Math.Max(1, Height - this.U(4));
-        int thumbHeight = Thumb().Height;
-        int travel = Math.Max(1, track - thumbHeight);
+        int track = Math.Max(1, (Horizontal ? Width : Height) - this.U(4));
+        int thumbLength = Horizontal ? Thumb().Width : Thumb().Height;
+        int travel = Math.Max(1, track - thumbLength);
         return (int)Math.Round(Math.Clamp(thumbTop - this.U(2), 0, travel) * (double)maximum / travel);
     }
 }

@@ -74,6 +74,10 @@ internal static class Appearance
                 break;
             case TextBoxBase box when box.BackColor == Look.Code || box.BackColor == Fill(Look.Code) || box.Parent?.BackColor == Fill(Look.Code):
                 c.BackColor = Fill(Look.Code); c.ForeColor = Ink(Look.Ink); break;
+            case ProductComboBox combo:
+                c.BackColor = Fill(Color.White); c.ForeColor = Ink(Look.Ink); combo.ApplyTheme(); break;
+            case ProductNumericUpDown number:
+                number.ApplyTheme(); break;
             case TextBoxBase or ComboBox or NumericUpDown:
                 c.BackColor = Fill(Color.White); c.ForeColor = Ink(Look.Ink); break;
             case Button b when b is not ActionButton:
