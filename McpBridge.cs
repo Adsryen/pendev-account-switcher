@@ -18,19 +18,23 @@ using ModelContextProtocol.Protocol;
 namespace PenAccounts;
 
 internal sealed record McpProxyCall(DateTimeOffset Timestamp, string RemoteAddress, string Method, string Path, int StatusCode, long DurationMs,
-    string? AgentId = null)
+    string? AgentId = null, string? AgentName = null)
 {
     internal string Display => $"[{Timestamp.LocalDateTime:HH:mm:ss}] {RemoteAddress,-15}  {Method,-6} {Path}  {StatusCode}  {DurationMs} ms" +
-        (AgentId == null ? "" : $"  agent={AgentId}");
+        (AgentId == null ? "" : $"  agent={AgentId}") + (AgentName == null ? "" : $"  name={AgentName}");
 }
+
+internal sealed record AgentRoute(string Id, string Name);
 
 internal sealed class McpBridge : IAsyncDisposable
 {
     internal const string TargetToolName = "pendev_proxy_target";
     internal const string AgentArgumentName = "pendev_agent_id";
+    internal const string AgentNameArgument = "pendev_agent_name";
     internal const string AgentHeaderName = "X-Pen-Agent-Id";
-    internal const int MaxParallelAgents = 6;
-    private const string AgentItemKey = "PenAccounts.McpAgentId";
+    internal const string AgentNameHeader = "X-Pen-Agent-Name";
+    internal const int MaxParallelAgents = 10;
+    private const string AgentRouteItemKey = "PenAccounts.McpAgentRoute";
     private readonly WebApplication app;
     private readonly CancellationTokenSource stopping = new();
     private readonly ConcurrentDictionary<string, bool> uriTools = new(StringComparer.Ordinal);
@@ -57,7 +61,7 @@ internal sealed class McpBridge : IAsyncDisposable
         this.command = command;
         this.arguments = arguments;
         this.token = token;
-        catalog = new AgentConnection(command, arguments, "catalog");
+        catalog = new AgentConnection(command, arguments, new AgentRoute("catalog", "PenAccountSwitcher"));
         targetUri = TargetFileUri(targetFile);
         this.requestLog = requestLog;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
@@ -104,8 +108,8 @@ internal sealed class McpBridge : IAsyncDisposable
             {
                 timer.Stop();
                 string remote = http.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "未知地址";
-                string? agentId = http.Items.TryGetValue(AgentItemKey, out object? value) ? value as string : null;
-                try { this.requestLog?.Invoke(new(DateTimeOffset.Now, remote, req.Method, req.Path.Value ?? "/", statusCode, timer.ElapsedMilliseconds, agentId)); }
+                var route = http.Items.TryGetValue(AgentRouteItemKey, out object? value) ? value as AgentRoute : null;
+                try { this.requestLog?.Invoke(new(DateTimeOffset.Now, remote, req.Method, req.Path.Value ?? "/", statusCode, timer.ElapsedMilliseconds, route?.Id, route?.Name)); }
                 catch { }
             }
         });
@@ -159,10 +163,10 @@ internal sealed class McpBridge : IAsyncDisposable
 
     private ValueTask<CallToolResult> CallTool(CallToolRequestParams request, CancellationToken ct)
     {
-        string agentId = TakeAgentId(request, Header(AgentHeaderName), Header("Mcp-Session-Id"));
-        if (httpContext.HttpContext != null) httpContext.HttpContext.Items[AgentItemKey] = agentId;
-        if (request.Name == TargetToolName) return ValueTask.FromResult(TargetResult(TargetUri, agentId));
-        return Forward(agentId, async (client, token) =>
+        AgentRoute route = TakeAgentRoute(request, Header(AgentHeaderName), Header(AgentNameHeader), Header("Mcp-Session-Id"));
+        if (httpContext.HttpContext != null) httpContext.HttpContext.Items[AgentRouteItemKey] = route;
+        if (request.Name == TargetToolName) return ValueTask.FromResult(TargetResult(TargetUri, route));
+        return Forward(route, async (client, token) =>
         {
             string? target = TargetUri;
             if (target != null)
@@ -233,13 +237,21 @@ internal sealed class McpBridge : IAsyncDisposable
             ["maxLength"] = 64,
             ["description"] = $"并行调用时为每个 Agent 使用稳定且不同的标识，例如 lane-1。代理最多保持 {MaxParallelAgents} 路独立 Pencil 连接。"
         };
+        properties[AgentNameArgument] = new JsonObject
+        {
+            ["type"] = "string",
+            ["maxLength"] = 64,
+            ["description"] = "Pencil 中显示的远端指针名称，例如订单导入。首次调用时设置，并在该 Agent 的后续调用中保持一致。"
+        };
         tool.InputSchema = JsonSerializer.SerializeToElement(schema);
         tool.Description = (tool.Description?.TrimEnd() + Environment.NewLine + Environment.NewLine +
-            $"并行模式：每个 Agent 在所有工具调用中传入稳定且不同的 {AgentArgumentName}，代理会为其保持独立 Pencil 连接。").TrimStart();
+            $"并行模式：最多 {MaxParallelAgents} 路。每个 Agent 在所有工具调用中持续传入稳定且不同的 {AgentArgumentName}，" +
+            $"并通过 {AgentNameArgument} 设置 Pencil 中显示的指针名称；同一标识的名称需保持一致。").TrimStart();
         return tool;
     }
 
-    internal static string TakeAgentId(CallToolRequestParams request, string? headerAgentId = null, string? sessionId = null)
+    internal static AgentRoute TakeAgentRoute(CallToolRequestParams request, string? headerAgentId = null, string? headerAgentName = null,
+        string? sessionId = null)
     {
         string? argumentAgentId = null;
         if (request.Arguments != null && request.Arguments.Remove(AgentArgumentName, out JsonElement value))
@@ -247,7 +259,15 @@ internal sealed class McpBridge : IAsyncDisposable
             if (value.ValueKind != JsonValueKind.String) throw new ArgumentException($"{AgentArgumentName} 必须是字符串。");
             argumentAgentId = value.GetString();
         }
-        return NormalizeAgentId(argumentAgentId ?? headerAgentId ?? sessionId ?? "default");
+        string? argumentAgentName = null;
+        if (request.Arguments != null && request.Arguments.Remove(AgentNameArgument, out JsonElement nameValue))
+        {
+            if (nameValue.ValueKind != JsonValueKind.String) throw new ArgumentException($"{AgentNameArgument} 必须是字符串。");
+            argumentAgentName = nameValue.GetString();
+        }
+        string id = NormalizeAgentId(argumentAgentId ?? headerAgentId ?? sessionId ?? "default");
+        string name = NormalizeAgentName(argumentAgentName ?? headerAgentName ?? (id == "default" ? "PenAccountSwitcher" : id));
+        return new AgentRoute(id, name);
     }
 
     internal static string NormalizeAgentId(string value)
@@ -258,9 +278,17 @@ internal sealed class McpBridge : IAsyncDisposable
         return value;
     }
 
-    internal static string[] AgentArguments(IReadOnlyList<string> arguments, string agentId)
+    internal static string NormalizeAgentName(string value)
     {
-        string name = "PenAccountSwitcher-" + NormalizeAgentId(agentId);
+        value = value.Trim();
+        if (value.Length is < 1 or > 64 || value.Any(char.IsControl))
+            throw new ArgumentException("Agent 指针名称需为 1–64 个可显示字符，且不能包含控制字符。");
+        return value;
+    }
+
+    internal static string[] AgentArguments(IReadOnlyList<string> arguments, string agentName)
+    {
+        string name = NormalizeAgentName(agentName);
         var result = arguments.ToList();
         int index = result.FindIndex(value => string.Equals(value, "--agent", StringComparison.OrdinalIgnoreCase));
         if (index >= 0)
@@ -281,26 +309,31 @@ internal sealed class McpBridge : IAsyncDisposable
         Name = TargetToolName,
         Title = "查看 Pen 目标文件",
         Description = targetUri == null
-            ? "开始编辑前调用此工具。当前代理跟随 Pen 桌面端的当前文档；随后调用 get_app_state 获取活动文档 URI，并把该 URI 用于后续工具。"
-            : $"开始编辑前调用此工具。当前代理固定到 {targetUri}，所有包含 uri 参数的工具都会由代理锁定到该文件。",
+            ? $"开始编辑前调用此工具。当前代理跟随 Pen 桌面端的当前文档；随后调用 get_app_state 获取活动文档 URI，并把该 URI 用于后续工具。" +
+              $"并行任务最多 {MaxParallelAgents} 路，每路通过 {AgentArgumentName} 设置稳定连接标识，通过 {AgentNameArgument} 设置 Pencil 指针名称。"
+            : $"开始编辑前调用此工具。当前代理固定到 {targetUri}，所有包含 uri 参数的工具都会由代理锁定到该文件。" +
+              $"并行任务最多 {MaxParallelAgents} 路，每路通过 {AgentArgumentName} 设置稳定连接标识，通过 {AgentNameArgument} 设置 Pencil 指针名称。",
         InputSchema = JsonSerializer.SerializeToElement(new
         {
             type = "object",
             properties = new Dictionary<string, object>
             {
-                [AgentArgumentName] = new { type = "string", maxLength = 64, description = "并行调用时使用稳定且不同的 Agent 标识，例如 lane-1。" }
+                [AgentArgumentName] = new { type = "string", maxLength = 64, description = "并行调用时使用稳定且不同的连接标识，例如 lane-1。" },
+                [AgentNameArgument] = new { type = "string", maxLength = 64, description = "Pencil 中显示的远端指针名称，例如订单导入；同一连接标识需保持名称一致。" }
             },
             additionalProperties = false
         })
     };
 
-    internal static CallToolResult TargetResult(string? targetUri, string agentId = "default")
+    internal static CallToolResult TargetResult(string? targetUri, AgentRoute? route = null)
     {
+        route ??= new AgentRoute("default", "PenAccountSwitcher");
         var payload = new
         {
             mode = targetUri == null ? "follow-current" : "fixed",
             uri = targetUri,
-            agentId,
+            agentId = route.Id,
+            agentName = route.Name,
             maxParallelAgents = MaxParallelAgents,
             next = targetUri == null
                 ? "Call get_app_state, select the active document URI, then pass it to tools that require uri."
@@ -313,22 +346,29 @@ internal sealed class McpBridge : IAsyncDisposable
         };
     }
 
-    private async ValueTask<T> Forward<T>(string agentId, Func<McpClient, CancellationToken, ValueTask<T>> action, CancellationToken ct)
+    private async ValueTask<T> Forward<T>(AgentRoute route, Func<McpClient, CancellationToken, ValueTask<T>> action, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, stopping.Token);
         lifetime.CancelAfter(TimeSpan.FromMinutes(4));
         AgentConnection agent;
         lock (agentsSync)
         {
-            if (!agents.TryGetValue(agentId, out agent!))
+            if (!agents.TryGetValue(route.Id, out agent!))
             {
                 if (agents.Count >= MaxParallelAgents)
                     throw new InvalidOperationException($"MCP 代理最多同时保持 {MaxParallelAgents} 个 Agent 连接，请复用已有 {AgentArgumentName}。");
-                agent = new AgentConnection(command, arguments, agentId);
-                agents.Add(agentId, agent);
+                agent = new AgentConnection(command, arguments, route);
+                agents.Add(route.Id, agent);
             }
+            else EnsureAgentName(route.Id, agent.Name, route.Name);
         }
         return await agent.Invoke(action, lifetime.Token).ConfigureAwait(false);
+    }
+
+    internal static void EnsureAgentName(string agentId, string existingName, string requestedName)
+    {
+        if (!string.Equals(existingName, requestedName, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Agent 标识 {agentId} 已绑定指针名称“{existingName}”，请继续使用该名称或更换 {AgentArgumentName}。");
     }
 
     public async ValueTask DisposeAsync()
@@ -346,10 +386,11 @@ internal sealed class McpBridge : IAsyncDisposable
         }
     }
 
-    private sealed class AgentConnection(string command, IReadOnlyList<string> arguments, string agentId) : IAsyncDisposable
+    private sealed class AgentConnection(string command, IReadOnlyList<string> arguments, AgentRoute route) : IAsyncDisposable
     {
         private readonly SemaphoreSlim gate = new(1, 1);
         private McpClient? client;
+        internal string Name => route.Name;
 
         internal async ValueTask<T> Invoke<T>(Func<McpClient, CancellationToken, ValueTask<T>> action, CancellationToken ct)
         {
@@ -359,8 +400,8 @@ internal sealed class McpBridge : IAsyncDisposable
                 client ??= await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
                 {
                     Command = command,
-                    Arguments = AgentArguments(arguments, agentId),
-                    Name = "pencil-" + agentId
+                    Arguments = AgentArguments(arguments, route.Name),
+                    Name = "pencil-" + route.Id
                 }), cancellationToken: ct).ConfigureAwait(false);
                 return await action(client, ct).ConfigureAwait(false);
             }

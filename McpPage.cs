@@ -388,7 +388,10 @@ internal sealed class McpPage : WorkspacePage
         string target = uri == null
             ? $"连接 Pencil MCP 后，先调用 {McpBridge.TargetToolName}。当前代理跟随 Pen 桌面端的活动文档；继续调用 get_app_state，取得要编辑文档的 uri，并将该 uri 用于 execute、save、browser、comments 等工具。调用方模型负责规划和调用工具。"
             : $"连接 Pencil MCP 后，先调用 {McpBridge.TargetToolName}。当前代理固定目标为 {uri}；代理会将所有接受 uri 的工具锁定到该文件。调用方模型负责规划和调用工具。";
-        return target + $" 并行任务最多支持 {McpBridge.MaxParallelAgents} 路；每个 Agent 在所有工具调用中持续传入独立且稳定的 {McpBridge.AgentArgumentName}（例如 lane-1、lane-2），代理会为每路保持独立 Pencil 连接。多个独立 MCP 客户端也可分别设置 {McpBridge.AgentHeaderName} 请求头。";
+        return target + $" 并行任务最多支持 {McpBridge.MaxParallelAgents} 路；每个 Agent 在所有工具调用中持续传入独立且稳定的 " +
+            $"{McpBridge.AgentArgumentName}（例如 lane-1、lane-2），并通过 {McpBridge.AgentNameArgument} 设置 Pencil 中显示的指针名称（例如订单导入、营养卡片）。" +
+            $"同一标识首次设置名称后需保持一致，代理会为每路保持独立 Pencil 连接。多个独立 MCP 客户端也可分别设置 " +
+            $"{McpBridge.AgentHeaderName} 与 {McpBridge.AgentNameHeader} 请求头。";
     }
     internal async Task StartAutomatically()
     {

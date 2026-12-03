@@ -468,10 +468,11 @@ internal static class Fixture
                 Arguments = new Dictionary<string, JsonElement>
                 {
                     ["uri"] = JsonSerializer.SerializeToElement("file:///wrong.pen"),
-                    [McpBridge.AgentArgumentName] = JsonSerializer.SerializeToElement("lane-2")
+                    [McpBridge.AgentArgumentName] = JsonSerializer.SerializeToElement("lane-2"),
+                    [McpBridge.AgentNameArgument] = JsonSerializer.SerializeToElement("订单导入")
                 }
             };
-            string routedAgent = McpBridge.TakeAgentId(targetRequest, "header-lane");
+            AgentRoute routedAgent = McpBridge.TakeAgentRoute(targetRequest, "header-lane", "头部名称");
             var routedTool = McpBridge.AddAgentRouting(new Tool
             {
                 Name = "execute",
@@ -480,21 +481,30 @@ internal static class Fixture
             });
             Check(targetUri.StartsWith("file:///", StringComparison.Ordinal) && McpBridge.ToolAcceptsUri(uriTool) &&
                 McpBridge.ApplyTarget(targetRequest, uriTool, targetUri) && targetRequest.Arguments["uri"].GetString() == targetUri &&
-                routedAgent == "lane-2" && !targetRequest.Arguments.ContainsKey(McpBridge.AgentArgumentName) &&
+                routedAgent == new AgentRoute("lane-2", "订单导入") && !targetRequest.Arguments.ContainsKey(McpBridge.AgentArgumentName) &&
+                !targetRequest.Arguments.ContainsKey(McpBridge.AgentNameArgument) &&
                 routedTool.InputSchema.GetProperty("properties").TryGetProperty(McpBridge.AgentArgumentName, out _) &&
+                routedTool.InputSchema.GetProperty("properties").TryGetProperty(McpBridge.AgentNameArgument, out _) &&
                 routedTool.Description!.Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal) &&
-                McpBridge.NormalizeAgentId("lane-6") == "lane-6" && McpBridge.MaxParallelAgents == 6 &&
-                McpBridge.AgentArguments(["--app", "desktop"], "lane-2").SequenceEqual(["--app", "desktop", "--agent", "PenAccountSwitcher-lane-2"]) &&
+                routedTool.Description.Contains(McpBridge.AgentNameArgument, StringComparison.Ordinal) &&
+                McpBridge.TargetTool(targetUri).InputSchema.GetProperty("properties").TryGetProperty(McpBridge.AgentNameArgument, out _) &&
+                McpBridge.NormalizeAgentId("lane-10") == "lane-10" && McpBridge.NormalizeAgentName("订单导入") == "订单导入" &&
+                McpBridge.MaxParallelAgents == 10 &&
+                McpBridge.AgentArguments(["--app", "desktop"], "订单导入").SequenceEqual(["--app", "desktop", "--agent", "订单导入"]) &&
                 McpBridge.TargetTool(targetUri).Description!.Contains(targetUri, StringComparison.Ordinal) &&
                 ((TextContentBlock)targetResult.Content.Single()).Text.Contains(targetUri, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(null).Contains("get_app_state", StringComparison.Ordinal) &&
-                McpPage.TargetGuide(null).Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal),
+                McpPage.TargetGuide(null).Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal) &&
+                McpPage.TargetGuide(null).Contains(McpBridge.AgentNameArgument, StringComparison.Ordinal),
                 "proxy target discovery, agent routing and fixed URI guidance");
             Expect<ArgumentException>(() => McpBridge.NormalizeAgentId("lane/invalid"), "invalid proxy agent id");
-            var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17, "lane-2");
+            Expect<ArgumentException>(() => McpBridge.NormalizeAgentName("line\nbreak"), "invalid proxy agent name");
+            Expect<InvalidOperationException>(() => McpBridge.EnsureAgentName("lane-2", "订单导入", "营养卡片"), "changed proxy agent name");
+            McpBridge.EnsureAgentName("lane-2", "订单导入", "订单导入");
+            var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17, "lane-2", "订单导入");
             Check(logSample.Display.Contains("192.168.1.20") && logSample.Display.Contains("POST") && logSample.Display.Contains("401") &&
-                logSample.Display.Contains("agent=lane-2") && !logSample.Display.Contains(stableToken), "proxy request log formatting");
+                logSample.Display.Contains("agent=lane-2") && logSample.Display.Contains("name=订单导入") && !logSample.Display.Contains(stableToken), "proxy request log formatting");
             string proxyLogDirectory = Path.Combine(temp.FullName, "proxy-logs");
             McpProxyLog.Append("[10:20:30] first", proxyLogDirectory, new DateTimeOffset(2026, 12, 2, 10, 20, 30, TimeSpan.FromHours(8)));
             string proxyLogPath = McpProxyLog.Append("[10:21:30] agent=lane-2", proxyLogDirectory,
@@ -503,7 +513,7 @@ internal static class Fixture
                 "proxy log persistence and recent history");
             McpProxyLog.Clear(proxyLogDirectory);
             Check(!Directory.EnumerateFiles(proxyLogDirectory, "mcp-proxy-*.log").Any(), "proxy log clear");
-            logs.Add("PASS MCP proxy settings, stable token, target discovery and six-lane agent routing guidance");
+            logs.Add("PASS MCP proxy settings, stable token, target discovery and ten-lane caller-defined agent routing guidance");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true, 7);
             RegistrationSettings.Save(registrationConfig, registrationFile);
