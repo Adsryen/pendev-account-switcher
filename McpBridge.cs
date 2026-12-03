@@ -19,16 +19,19 @@ internal sealed class McpBridge : IAsyncDisposable
     private readonly SemaphoreSlim pen = new(1);
     private readonly string command;
     private readonly IReadOnlyList<string> arguments;
-    internal string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private string token;
+    internal string Token => Volatile.Read(ref token);
     internal int ListeningPort => new Uri(app.Urls.Single()).Port;
     internal string Endpoint => published?.AbsoluteUri ?? (app.Urls.Single() + "/mcp");
     private readonly Uri? published;
 
-    private McpBridge(string command, IReadOnlyList<string> arguments, int port, Uri? published)
+    private McpBridge(string command, IReadOnlyList<string> arguments, int port, string token, Uri? published)
     {
+        if (!IsValidToken(token)) throw new ArgumentException("MCP 代理令牌格式无效。", nameof(token));
         this.published = published;
         this.command = command;
         this.arguments = arguments;
+        this.token = token;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();
@@ -59,9 +62,17 @@ internal sealed class McpBridge : IAsyncDisposable
         app.MapMcp("/mcp");
     }
 
-    internal static async Task<McpBridge> Start(string command, IReadOnlyList<string> args, int port, Uri? published = null)
+    internal static string GenerateToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    internal static bool IsValidToken(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+    internal void UpdateToken(string value)
     {
-        var bridge = new McpBridge(command, args, port, published);
+        if (!IsValidToken(value)) throw new ArgumentException("MCP 代理令牌格式无效。", nameof(value));
+        Volatile.Write(ref token, value.ToUpperInvariant());
+    }
+
+    internal static async Task<McpBridge> Start(string command, IReadOnlyList<string> args, int port, string token, Uri? published = null)
+    {
+        var bridge = new McpBridge(command, args, port, token, published);
         try { await bridge.app.StartAsync().ConfigureAwait(false); return bridge; }
         catch { await bridge.DisposeAsync(); throw; }
     }

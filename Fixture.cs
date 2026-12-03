@@ -93,13 +93,23 @@ internal static class Fixture
                 nav.PerformClick();
                 var page = Descendants(form).OfType<McpPage>().Single();
                 Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
-                var bind = Descendants(page).OfType<ComboBox>().Single();
-                Check(Descendants(page).OfType<ProductTextBox>().Any(box => box.AccessibleName == "代理令牌") &&
+                var bind = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "监听地址");
+                var clientAddress = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "客户端连接地址");
+                var tokenBox = Descendants(page).OfType<ProductTextBox>().Single(box => box.AccessibleName == "代理令牌");
+                var tokenButton = Descendants(page).OfType<Button>().Single(button => button.Text == "生成令牌");
+                Check(tokenBox.TextLength == 0 &&
                     Descendants(page).OfType<Button>().Any(button => button.Text == "复制令牌") &&
                     Descendants(page).OfType<Button>().Any(button => button.Text == "显示") &&
                     Descendants(page).OfType<CheckBox>().Any(button => button.AccessibleName == "自动启动 MCP 代理"), "proxy token and auto-start controls");
+                tokenButton.PerformClick();
+                string firstToken = tokenBox.Text;
+                Check(McpBridge.IsValidToken(firstToken) && McpProxySettings.Load(uiMcpFile).Token == firstToken && tokenButton.Text == "轮转令牌", "manual proxy token generation");
+                tokenButton.PerformClick();
+                Check(McpBridge.IsValidToken(tokenBox.Text) && tokenBox.Text != firstToken && McpProxySettings.Load(uiMcpFile).Token == tokenBox.Text,
+                    "manual proxy token rotation");
                 Check(bind.Text == "127.0.0.1", "default binding");
                 bind.SelectedIndex = 1;
+                Check(clientAddress.Items.Count >= 1 && clientAddress.Text.Contains(":17834/mcp"), "client IPv4 choices");
                 components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
                 Check(!page.Visible, "return to accounts");
                 nav.PerformClick();
@@ -331,6 +341,11 @@ internal static class Fixture
                 McpPage.PreferredIPv4([IPAddress.Parse("8.8.8.8"), IPAddress.Parse("192.168.1.20")]) == "192.168.1.20" &&
                 IPAddress.TryParse(McpPage.DefaultIPv4(), out var detectedIPv4) && detectedIPv4.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork,
                 "advertised IPv4 endpoint");
+            var endpointChoices = McpPage.EndpointCandidates(
+                [IPAddress.Parse("169.254.1.5"), IPAddress.Parse("10.0.0.8"), IPAddress.Parse("192.168.1.20"), IPAddress.Parse("8.8.8.8")],
+                18901, IPAddress.Parse("192.168.1.20"));
+            Check(endpointChoices.SequenceEqual(["http://192.168.1.20:18901/mcp", "http://10.0.0.8:18901/mcp", "http://8.8.8.8:18901/mcp"]),
+                "multiple adapter IPv4 choices");
             Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://0.0.0.0:17834/mcp"), "wildcard copied to client");
             Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://desktop-ryen:17834/mcp"), "host alias copied to client");
             using (var proxyConfig = System.Text.Json.JsonDocument.Parse(McpPage.ProxyConfig("http://192.168.1.20:17834/mcp", "fixture-token")))
@@ -338,9 +353,14 @@ internal static class Fixture
             logs.Add("PASS advertised endpoint uses IPv4, rejects aliases and includes proxy token");
             var proxySettingsFile = Path.Combine(temp.FullName, "mcp-proxy.json");
             Check(McpProxySettings.Load(proxySettingsFile) == McpProxyConfig.Default, "proxy settings defaults");
-            var savedProxy = new McpProxyConfig("0.0.0.0", 18901, "http://192.168.1.20:18901/mcp", true);
+            string stableToken = McpBridge.GenerateToken();
+            var savedProxy = new McpProxyConfig("0.0.0.0", 18901, "http://192.168.1.20:18901/mcp", true, stableToken);
             McpProxySettings.Save(savedProxy, proxySettingsFile);
-            Check(McpProxySettings.Load(proxySettingsFile) == savedProxy, "proxy settings round trip");
+            Check(McpProxySettings.Load(proxySettingsFile) == savedProxy && !File.ReadAllText(proxySettingsFile).Contains(stableToken), "proxy settings and protected token round trip");
+            File.WriteAllText(proxySettingsFile, System.Text.Json.JsonSerializer.Serialize(new {
+                ListenAddress = "0.0.0.0", Port = 18902, ClientAddress = "http://10.0.0.8:18902/mcp", AutoStart = false
+            }));
+            Check(McpProxySettings.Load(proxySettingsFile) is { Port: 18902, Token: null }, "legacy proxy settings migration");
             File.WriteAllText(proxySettingsFile, "{broken");
             Check(McpProxySettings.Load(proxySettingsFile) == McpProxyConfig.Default, "proxy settings corrupt fallback");
             McpProxySettings.Save(savedProxy, proxySettingsFile);
@@ -355,7 +375,8 @@ internal static class Fixture
                 Check(autoPage.ProxyStatus == missingAutoStart.Message, "proxy auto-start attempt");
                 autoStartForm.Close();
             }
-            logs.Add("PASS MCP proxy settings persist and startup toggle triggers an automatic start attempt");
+            Check(McpBridge.IsValidToken(stableToken) && McpBridge.GenerateToken() != stableToken, "proxy token generation");
+            logs.Add("PASS MCP proxy settings, protected stable token, rotation source and startup toggle");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true);
             RegistrationSettings.Save(registrationConfig, registrationFile);

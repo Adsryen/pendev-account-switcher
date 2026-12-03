@@ -14,15 +14,16 @@ internal sealed class McpPage : WorkspacePage
     private readonly Label source = Caption(), status = Caption(), help = Caption();
     private readonly ProductComboBox listen = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 126, AccessibleName = "监听地址" };
     private readonly NumericUpDown port = new() { Minimum = 1024, Maximum = 65535, Value = 17834, Width = 80, AccessibleName = "监听端口" };
-    private readonly ProductTextBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
-    private readonly ProductTextBox token = new() { Dock = DockStyle.Fill, ReadOnly = true, UseSystemPasswordChar = true, AccessibleName = "代理令牌" };
+    private readonly ProductComboBox address = new() { Dock = DockStyle.Fill, AccessibleName = "客户端连接地址" };
+    private readonly ProductTextBox token = new() { Dock = DockStyle.Fill, ReadOnly = true, UseSystemPasswordChar = true, PlaceholderText = "尚未生成", AccessibleName = "代理令牌" };
     private readonly ProductToggle autoStart = new() { Text = "程序运行后自动启动 MCP 代理", AccessibleName = "自动启动 MCP 代理", Margin = new Padding(0, 2, 0, 0) };
     private readonly ActionButton local = Action("复制配置", "copy", 108, true), toggle = Action("启动代理", "plug", 110, true), remote = Action("复制代理配置", "copy", 146),
-        copyToken = Action("复制令牌", "copy", 106), showToken = Action("显示", "eye", 80);
+        tokenAction = Action("生成令牌", "refresh", 108), copyToken = Action("复制令牌", "copy", 106), showToken = Action("显示", "eye", 80);
     private readonly string settingsFile;
     private McpBridge? service;
+    private string? proxyToken;
     private Task change = Task.CompletedTask;
-    private bool applyingSettings;
+    private bool applyingSettings, updatingAddress;
     internal bool NeedsShutdown => service != null || !change.IsCompleted;
     internal string ProxyStatus => status.Text;
 
@@ -56,19 +57,21 @@ internal sealed class McpPage : WorkspacePage
             fields.Controls.Add(visual, i, 1);
         }
         Append(proxy, fields, 7); Append(proxy, help, 7); Append(proxy, autoStart, 8);
-        var tokenFields = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
+        var tokenFields = new TableLayoutPanel { ColumnCount = 4, RowCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
         tokenFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         tokenFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tokenFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        tokenFields.Controls.Add(Caption("访问令牌"), 0, 0); tokenFields.SetColumnSpan(tokenFields.GetControlFromPosition(0, 0)!, 3);
+        tokenFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tokenFields.Controls.Add(Caption("访问令牌"), 0, 0); tokenFields.SetColumnSpan(tokenFields.GetControlFromPosition(0, 0)!, 4);
         var tokenFrame = new InputFrame(token) { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 10, 0) };
-        copyToken.Margin = new Padding(0, 4, 8, 0); showToken.Margin = new Padding(0, 4, 0, 0);
-        tokenFields.Controls.Add(tokenFrame, 0, 1); tokenFields.Controls.Add(copyToken, 1, 1); tokenFields.Controls.Add(showToken, 2, 1);
+        tokenAction.Margin = copyToken.Margin = new Padding(0, 4, 8, 0); showToken.Margin = new Padding(0, 4, 0, 0);
+        tokenFields.Controls.Add(tokenFrame, 0, 1); tokenFields.Controls.Add(tokenAction, 1, 1); tokenFields.Controls.Add(copyToken, 2, 1); tokenFields.Controls.Add(showToken, 3, 1);
         Append(proxy, tokenFields, 8); Append(proxy, Row(toggle, remote)); Append(proxy, status);
         local.Click += (_, _) => Copy(preview.Text, source, "已复制本机配置。");
         refresh.Click += (_, _) => RefreshLocal();
         listen.SelectedIndexChanged += (_, _) => ResetAddress();
         port.ValueChanged += (_, _) => ResetAddress();
+        address.DropDown += (_, _) => SetAddressChoices(address.Text, false);
         address.TextChanged += (_, _) => SaveSettings();
         autoStart.CheckedChanged += (_, _) => SaveSettings();
         toggle.Click += (_, _) => { if (change.IsCompleted) change = Change(); };
@@ -77,11 +80,12 @@ internal sealed class McpPage : WorkspacePage
             Copy(ProxyConfig(service.Endpoint, service.Token), status, "已复制代理配置，含本次代理令牌。");
         };
         copyToken.Click += (_, _) => { if (token.TextLength > 0) Copy(token.Text, status, "已复制代理令牌。"); };
+        tokenAction.Click += (_, _) => GenerateOrRotateToken();
         showToken.Click += (_, _) => {
             token.UseSystemPasswordChar = !token.UseSystemPasswordChar;
             showToken.Text = token.UseSystemPasswordChar ? "显示" : "隐藏";
         };
-        remote.Enabled = copyToken.Enabled = showToken.Enabled = false;
+        remote.Enabled = false;
         status.Text = "代理已停止";
         ApplySettings();
         RefreshLocal();
@@ -97,12 +101,38 @@ internal sealed class McpPage : WorkspacePage
     private void ResetAddress()
     {
         bool external = listen.SelectedIndex == 1;
-        address.ReadOnly = !external;
-        string host = external && Uri.TryCreate(address.Text, UriKind.Absolute, out var current) && current.HostNameType == UriHostNameType.IPv4 && !current.IsLoopback && current.Host != "0.0.0.0"
-            ? current.Host : external ? DefaultIPv4() : "127.0.0.1";
-        address.Text = $"http://{host}:{port.Value}/mcp";
+        SetAddressChoices(address.Text, true);
         help.Text = external ? "所有 IPv4 网卡可接入。客户端地址使用可达的 IPv4；公网映射请使用 HTTPS 反向代理或 VPN。" : "仅本机可连接。远程客户端可通过 SSH 隧道连接。";
         SaveSettings();
+    }
+
+    private void SetAddressChoices(string? preferred, bool updatePort)
+    {
+        bool external = listen.SelectedIndex == 1;
+        var candidates = external ? EndpointCandidates(AvailableIPv4(), (int)port.Value).ToList()
+            : new List<string> { $"http://127.0.0.1:{port.Value}/mcp" };
+        string? selected = null;
+        if (external && !string.IsNullOrWhiteSpace(preferred))
+        {
+            try
+            {
+                var uri = ClientEndpoint(preferred);
+                selected = updatePort ? new UriBuilder(uri) { Port = (int)port.Value }.Uri.AbsoluteUri : uri.AbsoluteUri;
+            }
+            catch (ArgumentException) { }
+        }
+        selected ??= candidates.FirstOrDefault() ?? $"http://{DefaultIPv4()}:{port.Value}/mcp";
+        if (!candidates.Contains(selected, StringComparer.OrdinalIgnoreCase)) candidates.Insert(0, selected);
+        updatingAddress = true;
+        try
+        {
+            address.DropDownStyle = external ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList;
+            address.Items.Clear();
+            address.Items.AddRange(candidates.Cast<object>().ToArray());
+            address.Text = selected;
+            address.UpdateDropDownWidth();
+        }
+        finally { updatingAddress = false; }
     }
 
     private void ApplySettings()
@@ -115,27 +145,59 @@ internal sealed class McpPage : WorkspacePage
             if (listen.SelectedIndex < 0) listen.SelectedIndex = 0;
             port.Value = saved.Port;
             bool external = listen.SelectedIndex == 1;
-            address.ReadOnly = !external;
-            address.Text = external && saved.ClientAddress != null
-                ? saved.ClientAddress
-                : $"http://{(external ? DefaultIPv4() : "127.0.0.1")}:{saved.Port}/mcp";
+            SetAddressChoices(saved.ClientAddress, false);
             help.Text = external ? "所有 IPv4 网卡可接入。客户端地址使用可达的 IPv4；公网映射请使用 HTTPS 反向代理或 VPN。" : "仅本机可连接。远程客户端可通过 SSH 隧道连接。";
             autoStart.Checked = saved.AutoStart;
+            proxyToken = saved.Token;
+            UpdateTokenControls();
         }
         finally { applyingSettings = false; }
     }
 
-    private void SaveSettings()
+    private bool SaveSettings()
     {
-        if (applyingSettings || listen.SelectedIndex < 0) return;
+        if (applyingSettings || updatingAddress || listen.SelectedIndex < 0) return true;
         try
         {
-            McpProxySettings.Save(new(listen.Text, (int)port.Value, listen.SelectedIndex == 1 ? address.Text : null, autoStart.Checked), settingsFile);
+            McpProxySettings.Save(new(listen.Text, (int)port.Value, listen.SelectedIndex == 1 ? address.Text : null, autoStart.Checked, proxyToken), settingsFile);
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             status.Text = "MCP 代理设置保存失败：" + e.Message;
+            return false;
         }
+    }
+
+    private void GenerateOrRotateToken()
+    {
+        string? previous = proxyToken;
+        bool rotating = previous != null;
+        string generated = McpBridge.GenerateToken();
+        proxyToken = generated;
+        if (!SaveSettings())
+        {
+            proxyToken = previous;
+            UpdateTokenControls();
+            return;
+        }
+        service?.UpdateToken(generated);
+        token.UseSystemPasswordChar = true;
+        showToken.Text = "显示";
+        UpdateTokenControls();
+        status.Text = rotating
+            ? service == null ? "代理令牌已轮转，下次启动代理时生效。" : "代理令牌已轮转，旧令牌已失效。"
+            : "代理令牌已生成并保存。";
+    }
+
+    private void UpdateTokenControls()
+    {
+        token.Text = proxyToken ?? "";
+        bool available = proxyToken != null;
+        tokenAction.Text = available ? "轮转令牌" : "生成令牌";
+        tokenAction.Enabled = true;
+        copyToken.Enabled = showToken.Enabled = available;
+        remote.Enabled = service != null && available;
     }
     internal static Uri ClientEndpoint(string input)
     {
@@ -147,26 +209,42 @@ internal sealed class McpPage : WorkspacePage
     }
     internal static string DefaultIPv4()
     {
+        return AvailableIPv4().FirstOrDefault()?.ToString() ?? IPAddress.Loopback.ToString();
+    }
+
+    internal static IReadOnlyList<IPAddress> AvailableIPv4()
+    {
+        IPAddress? preferred = null;
         try
         {
             using var route = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             route.Connect(IPAddress.Parse("1.1.1.1"), 53);
-            if (route.LocalEndPoint is IPEndPoint endpoint && !IPAddress.IsLoopback(endpoint.Address)) return endpoint.Address.ToString();
+            if (route.LocalEndPoint is IPEndPoint endpoint && !IPAddress.IsLoopback(endpoint.Address)) preferred = endpoint.Address;
         }
         catch (SocketException) { }
-        return PreferredIPv4(NetworkInterface.GetAllNetworkInterfaces()
-            .Where(nic => nic.OperationalStatus == OperationalStatus.Up && nic.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+        var addresses = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(nic => nic.OperationalStatus == OperationalStatus.Up && nic.NetworkInterfaceType != NetworkInterfaceType.Loopback)
             .SelectMany(nic => nic.GetIPProperties().UnicastAddresses)
             .Where(address => address.Address.AddressFamily == AddressFamily.InterNetwork)
-            .Select(address => address.Address));
+            .Select(address => address.Address);
+        return SortIPv4(addresses, preferred);
     }
 
     internal static string PreferredIPv4(IEnumerable<IPAddress> addresses)
     {
-        var candidates = addresses.Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address) &&
-            !address.GetAddressBytes().Take(2).SequenceEqual(new byte[] { 169, 254 })).Distinct().ToList();
-        return (candidates.FirstOrDefault(IsPrivateIPv4) ?? candidates.FirstOrDefault() ?? IPAddress.Loopback).ToString();
+        return SortIPv4(addresses).FirstOrDefault()?.ToString() ?? IPAddress.Loopback.ToString();
     }
+
+    internal static IReadOnlyList<IPAddress> SortIPv4(IEnumerable<IPAddress> addresses, IPAddress? preferred = null) => addresses
+        .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address) &&
+            !address.GetAddressBytes().Take(2).SequenceEqual(new byte[] { 169, 254 }))
+        .Distinct()
+        .OrderBy(address => preferred != null && address.Equals(preferred) ? 0 : IsPrivateIPv4(address) ? 1 : 2)
+        .ThenBy(address => address.ToString(), StringComparer.Ordinal)
+        .ToList();
+
+    internal static IReadOnlyList<string> EndpointCandidates(IEnumerable<IPAddress> addresses, int port, IPAddress? preferred = null) =>
+        SortIPv4(addresses, preferred).Select(address => $"http://{address}:{port}/mcp").ToList();
 
     private static bool IsPrivateIPv4(IPAddress address)
     {
@@ -184,26 +262,26 @@ internal sealed class McpPage : WorkspacePage
     }
     private async Task Change()
     {
-        toggle.Enabled = remote.Enabled = copyToken.Enabled = showToken.Enabled = listen.Enabled = port.Enabled = address.Enabled = false;
+        toggle.Enabled = remote.Enabled = tokenAction.Enabled = copyToken.Enabled = showToken.Enabled = listen.Enabled = port.Enabled = address.Enabled = false;
         try
         {
-            if (service != null) { await Stop(); token.Text = ""; token.UseSystemPasswordChar = true; showToken.Text = "显示"; status.Text = "代理已停止，本次令牌已失效。"; }
+            if (service != null) { await Stop(); status.Text = "代理已停止，访问令牌保持不变。"; }
             else
             {
+                if (proxyToken == null) { status.Text = "请先生成访问令牌。"; return; }
                 var config = detect();
                 if (config.Command == null) { status.Text = config.Message; return; }
                 Uri? published = listen.SelectedIndex == 1 ? ClientEndpoint(address.Text) : null;
-                service = await McpBridge.Start(config.Command, LocalMcpConfig.Arguments, (int)port.Value, published);
-                token.Text = service.Token;
+                service = await McpBridge.Start(config.Command, LocalMcpConfig.Arguments, (int)port.Value, proxyToken, published);
                 status.Text = $"正在监听 {listen.Text}:{port.Value}　·　{service.Endpoint}";
             }
         }
         catch (Exception e) { status.Text = e.GetBaseException().Message; }
         finally
         {
-            if (service == null) { token.Text = ""; token.UseSystemPasswordChar = true; showToken.Text = "显示"; }
             listen.Enabled = port.Enabled = address.Enabled = service == null;
-            toggle.Enabled = true; remote.Enabled = copyToken.Enabled = showToken.Enabled = service != null;
+            toggle.Enabled = true;
+            UpdateTokenControls();
             toggle.Text = service == null ? "启动代理" : "停止代理";
         }
     }
