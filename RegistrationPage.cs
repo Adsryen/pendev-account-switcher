@@ -324,7 +324,7 @@ internal sealed class RegistrationPage : WorkspacePage
             domains.Text = selected ?? "";
         }
         finally { domains.EndUpdate(); }
-        domains.UpdateDropDownWidth();
+        if (domains.IsHandleCreated) domains.UpdateDropDownWidth();
     }
     private void PrepareNextCredentials()
     {
@@ -337,7 +337,7 @@ internal sealed class RegistrationPage : WorkspacePage
         Dock = DockStyle.Top, Height = 31, Font = Look.Font(9.25f),
         AccessibleName = accessibleName, UseSystemPasswordChar = secret };
     private static InputFrame Frame(Control field) => new(field) { Dock = DockStyle.Top };
-    private static TableLayoutPanel Labeled(string label, Control field)
+    private TableLayoutPanel Labeled(string label, Control field)
     {
         var panel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); Append(panel, Caption(label, 8.5f, true), 4);

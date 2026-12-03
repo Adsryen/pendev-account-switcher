@@ -30,7 +30,7 @@ internal sealed class McpPage : WorkspacePage
     private McpBridge? service;
     private string? proxyToken;
     private Task change = Task.CompletedTask;
-    private bool applyingSettings, updatingAddress;
+    private bool applyingSettings, updatingAddress, contentLoaded;
     internal bool NeedsShutdown => service != null || !change.IsCompleted;
     internal bool ProxyRunning => service != null;
     internal string ProxyStatus => status.Text;
@@ -122,9 +122,15 @@ internal sealed class McpPage : WorkspacePage
         remote.Enabled = false;
         status.Text = "代理已停止";
         ApplySettings();
-        LoadProxyLog();
         RefreshLocal();
         FinishLayout();
+    }
+    /// <summary>首次打开页面时才回载代理日志，避免把几百行 RichTextBox 文本压在启动或首次点击上。</summary>
+    internal void LoadContent()
+    {
+        if (contentLoaded) return;
+        contentLoaded = true;
+        LoadProxyLog();
     }
     private void RefreshLocal()
     {
@@ -165,8 +171,7 @@ internal sealed class McpPage : WorkspacePage
             address.Items.Clear();
             address.Items.AddRange(candidates.Cast<object>().ToArray());
             address.Text = selected;
-            address.CollapseSelection();
-            address.UpdateDropDownWidth();
+            if (address.IsHandleCreated) { address.CollapseSelection(); address.UpdateDropDownWidth(); }
         }
         finally { updatingAddress = false; }
     }

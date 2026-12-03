@@ -13,17 +13,23 @@ internal sealed class SwitcherForm : Form
     private readonly ContextMenuStrip trayMenu;
     private readonly Panel rail = new RoundedPanel(), main = new RoundedPanel(), cards = new RoundedPanel() { AccessibleName = "账号卡片" };
     private readonly Label title = LabelOf(24, true), subtitle = LabelOf(9), section = LabelOf(11, true), feedback = LabelOf(9),
-        status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
+        status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), build = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
     private readonly ActionButton settings = new("设置与关于", "sliders") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
     private readonly RoundedPanel bar = new();
     private readonly ActionButton mcp = new("MCP", "plug") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
     private readonly ActionButton registration = new("自动注册", "register") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
+    private readonly ActionButton gateway = new("模拟网关", "swap") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
     private McpPage? mcpPage;
     private SettingsPage? settingsPage;
     private RegistrationPage? registrationPage;
-    private enum View { Accounts, Mcp, Registration, Settings }
+    private GatewayPage? gatewayPage;
+    private enum View { Accounts, Mcp, Gateway, Registration, Settings }
     private View view;
     private bool closeAfterStop;
+    private bool cardsDirty = true;
+    private readonly SnapshotLayer snapshot = new();
+    private readonly Dictionary<View, Bitmap> snapshots = new();
+    private bool? lastPenRunning;
     private bool exitRequested;
     private readonly Panel deck = new();
     private readonly SlimScrollBar scroll = new() { Visible = false };
@@ -51,11 +57,12 @@ internal sealed class SwitcherForm : Form
     private readonly string windowPlacementFile;
     private readonly string mcpProxySettingsFile;
     private readonly string accountPoolSettingsFile;
+    private readonly string gatewaySettingsFile;
     private readonly Func<LocalMcpConfig> mcpDetect;
 
     public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null,
         McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null,
-        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null, bool closeToTray = true)
+        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null, bool closeToTray = true, string? gatewaySettingsFile = null)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
         this.closeToTray = closeToTray;
@@ -64,12 +71,16 @@ internal sealed class SwitcherForm : Form
         this.windowPlacementFile = windowPlacementFile ?? WindowPlacementStore.DefaultPath;
         this.mcpProxySettingsFile = mcpProxySettingsFile ?? McpProxySettings.DefaultPath;
         this.accountPoolSettingsFile = accountPoolSettingsFile ?? AccountPoolSettings.DefaultPath;
+        // 没显式指定时跟随 MCP 配置所在目录，避免测试或子进程读到真实用户的网关配置。
+        this.gatewaySettingsFile = gatewaySettingsFile
+            ?? (mcpProxySettingsFile == null ? GatewaySettings.DefaultPath : Path.Combine(Path.GetDirectoryName(mcpProxySettingsFile)!, "model-gateway.json"));
         this.mcpDetect = mcpDetect ?? LocalMcpConfig.Detect;
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
         WindowPlacementStore.Restore(this, this.windowPlacementFile);
         rail.BackColor = Look.Rail; main.BackColor = Look.Canvas; cards.BackColor = Look.Canvas; bar.BackColor = Look.Canvas;
         brand.Text = "Pen / 账号库"; brand.ForeColor = Look.RailInk;
+        build.Text = BuildInfo.Text; build.ForeColor = Look.RailMuted;
         railTitle.Text = "工作区"; railTitle.ForeColor = Look.RailMuted;
         currentCaption.Text = "当前配置"; currentCaption.ForeColor = railTitle.ForeColor; current.ForeColor = Look.RailInk;
         foreach (var button in new[] { all, back }) { button.AlignLeft = true; button.Stroke = null; }
@@ -77,7 +88,7 @@ internal sealed class SwitcherForm : Form
         record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
-        rail.Controls.AddRange([brand, railTitle, all, mcp, registration, settings, currentCaption, current, back]);
+        rail.Controls.AddRange([brand, build, railTitle, all, gateway, mcp, registration, settings, currentCaption, current, back]);
         main.Controls.AddRange([title, subtitle, refreshUsage, record, bar, section, autoSwitch, add, cards, feedback, status, repair]);
         shortcut.Text = "Ctrl + F"; shortcut.ForeColor = Look.Muted; shortcut.BackColor = Color.White;
         searchHint.Text = "搜索"; searchHint.ForeColor = Look.Muted; searchHint.BackColor = Color.White;
@@ -91,6 +102,7 @@ internal sealed class SwitcherForm : Form
         all.Click += (_, _) => Navigate(View.Accounts);
         settings.Click += (_, _) => Navigate(View.Settings);
         mcp.Click += (_, _) => Navigate(View.Mcp);
+        gateway.Click += (_, _) => Navigate(View.Gateway);
         registration.Click += (_, _) => Navigate(View.Registration);
         search.TextChanged += (_,_) => RenderCards();
         search.GotFocus += (_,_) => bar.Invalidate();
@@ -101,18 +113,25 @@ internal sealed class SwitcherForm : Form
         back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
         clock.Tick += (_, _) => {
-            Appearance.Refresh();
+            bool nowRunning = running();
+            if (lastPenRunning != nowRunning) { lastPenRunning = nowRunning; UpdateState(); }
             QueueUsage(autoSwitch.Checked && state != null ? state.Slots : deck.Controls.OfType<AccountCard>().Select(card => card.Account));
-            EvaluateAutoSwitch(); UpdateState();
+            EvaluateAutoSwitch();
         };
         Shown += async (_, _) => {
-            Reload(); Appearance.Apply(this); clock.Start();
+            Appearance.Apply(this); clock.Start();
             if (McpProxySettings.Load(this.mcpProxySettingsFile).AutoStart)
             {
                 SetMcpBadge(true, false);
                 var page = EnsureMcpPage();
                 await page.StartAutomatically();
                 SetMcpBadge(false, page.ProxyRunning);
+            }
+            if (GatewaySettings.Load(this.gatewaySettingsFile).AutoStart)
+            {
+                if (gatewayPage == null) gatewayPage = Mount(new GatewayPage(Clipboard.SetText, this.gatewaySettingsFile, mcpProxySettingsFile));
+                await gatewayPage.AutoStartAsync();
+                SetGatewayBadge(gatewayPage.Running);
             }
         };
         using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
@@ -140,7 +159,7 @@ internal sealed class SwitcherForm : Form
             }
         };
         FormClosing += async (_, e) => {
-            if (e.Cancel || closeAfterStop || (mcpPage?.NeedsShutdown != true && registrationPage?.NeedsShutdown != true)) return;
+            if (e.Cancel || closeAfterStop || (mcpPage?.NeedsShutdown != true && registrationPage?.NeedsShutdown != true && gatewayPage?.NeedsShutdown != true)) return;
             e.Cancel = true;
             if (!Enabled) return;
             Enabled = false;
@@ -148,15 +167,61 @@ internal sealed class SwitcherForm : Form
             {
                 if (mcpPage?.NeedsShutdown == true) await mcpPage.Shutdown();
                 if (registrationPage?.NeedsShutdown == true) await registrationPage.Shutdown();
+                if (gatewayPage?.NeedsShutdown == true) await gatewayPage.Shutdown();
             }
             finally { closeAfterStop = true; BeginInvoke(Close); }
         };
         Resize += (_, _) => Arrange(); ResizeEnd += (_, _) => SaveWindowPlacement();
-        FormClosing += (_, e) => { if (!e.Cancel) SaveWindowPlacement(); };
+        FormClosing += (_, e) => {
+            if (e.Cancel) return;
+            SaveWindowPlacement();
+            try { gatewayPage?.Persist(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException) { }
+        };
         DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
         KeyPreview = true; KeyDown += (_, e) => { if (main.Visible && e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; } };
         Arrange();
+        // 侧栏页面在这里一次建好：切换只切 Visible，不再有首次点击的构造延迟。
+        EnsureMcpPage();
+        gatewayPage = Mount(new GatewayPage(Clipboard.SetText, this.gatewaySettingsFile, mcpProxySettingsFile));
+        gatewayPage.RunningChanged += SetGatewayBadge;
+        settingsPage = Mount(new SettingsPage());
+        registrationPage = Mount(new RegistrationPage(store, running, Reload));
+        mcpPage?.LoadContent();
+        // 句柄与首绘一次性做完：之后切页只改可见性，不再创建控件、不再首绘。
+        CreateControl();
+        gatewayPage?.CreateControl(); mcpPage?.CreateControl(); settingsPage?.CreateControl(); registrationPage?.CreateControl();
+        // 首帧内容一起前置：先读账号库、先渲染卡片，窗口出现时就是完整的，不再"先空壳后填充"。
+        Reload();
+        Arrange();
+        Controls.Add(snapshot); snapshot.Bounds = main.Bounds; snapshot.BringToFront();
+        CaptureSnapshots();
     }
+    /// <summary>在窗口出现前把四个页面各画一遍存成位图，切页时先贴这张图。</summary>
+    private void CaptureSnapshots()
+    {
+        var pages = new (View View, WorkspacePage? Page)[]
+        {
+            (View.Mcp, mcpPage), (View.Gateway, gatewayPage),
+            (View.Registration, registrationPage), (View.Settings, settingsPage)
+        };
+        foreach (var (view, page) in pages)
+        {
+            if (page == null || page.Width < 2 || page.Height < 2) continue;
+            try
+            {
+                page.Visible = true;
+                page.Update();
+                var image = new Bitmap(page.Width, page.Height);
+                page.DrawToBitmap(image, new Rectangle(0, 0, page.Width, page.Height));
+                snapshots[view] = image;
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.ExternalException) { }
+            finally { page.Visible = false; }
+        }
+        snapshot.Visible = false;
+    }
+
     private void HideToTray()
     {
         SaveWindowPlacement();
@@ -180,7 +245,7 @@ internal sealed class SwitcherForm : Form
     }
     private void UpdateNavigation()
     {
-        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (registration, view == View.Registration), (settings, view == View.Settings), (all, view == View.Accounts) })
+        foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (gateway, view == View.Gateway), (registration, view == View.Registration), (settings, view == View.Settings), (all, view == View.Accounts) })
         {
             button.SelectedTab = selected;
             button.Fill = selected ? Look.RailSelected : Look.Rail;
@@ -200,14 +265,17 @@ internal sealed class SwitcherForm : Form
     {
         int w = this.LogicalWidth(), h = this.LogicalHeight(), rw = w < 850 ? 168 : 193;
         rail.Bounds = this.R(0, 0, rw, h); main.Bounds = this.R(rw, 0, w - rw, h);
-        brand.Text = rw < 180 ? "Pen" : "Pen 账号库"; brand.Bounds = rail.R(64, 23, rw - 67, 42); railTitle.Bounds = rail.R(21, 95, 100, 20);
+        brand.Text = rw < 180 ? "Pen" : "Pen 账号库"; brand.Bounds = rail.R(64, 20, rw - 67, 34); build.Bounds = rail.R(64, 56, rw - 67, 18); railTitle.Bounds = rail.R(21, 95, 100, 20);
         all.Bounds = rail.R(12, 116, rw - 24, 37);
-        mcp.Bounds = rail.R(12, 156, rw - 24, 37);
-        registration.Bounds = rail.R(12, 196, rw - 24, 37);
-        settings.Bounds = rail.R(12, 236, rw - 24, 37);
+        gateway.Bounds = rail.R(12, 156, rw - 24, 37);
+        mcp.Bounds = rail.R(12, 196, rw - 24, 37);
+        registration.Bounds = rail.R(12, 236, rw - 24, 37);
+        settings.Bounds = rail.R(12, 276, rw - 24, 37);
         if (mcpPage != null) mcpPage.Bounds = main.Bounds;
+        if (gatewayPage != null) gatewayPage.Bounds = main.Bounds;
         if (registrationPage != null) registrationPage.Bounds = main.Bounds;
         if (settingsPage != null) settingsPage.Bounds = main.Bounds;
+        snapshot.Bounds = main.Bounds; snapshot.BringToFront();
         currentCaption.Bounds = rail.R(22, h - 125, rw - 40, 19); current.Bounds = rail.R(22, h - 102, rw - 42, 31); back.Bounds = rail.R(10, h - 57, rw - 20, 38);
         int mw = w - rw, pad = 26, inner = mw - pad * 2;
         title.Bounds = main.R(pad, 18, inner - 264, 46); subtitle.Bounds = main.R(pad, 67, inner, 23);
@@ -227,13 +295,44 @@ internal sealed class SwitcherForm : Form
     {
         view = next;
         if (next == View.Mcp) EnsureMcpPage();
+        if (next == View.Gateway && gatewayPage == null) gatewayPage = Mount(new GatewayPage(Clipboard.SetText, this.gatewaySettingsFile, mcpProxySettingsFile));
         if (next == View.Registration && registrationPage == null) registrationPage = Mount(new RegistrationPage(store, running, Reload));
         if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage());
-        main.Visible = next == View.Accounts;
-        if (mcpPage != null) mcpPage.Visible = next == View.Mcp;
-        if (registrationPage != null) registrationPage.Visible = next == View.Registration;
-        if (settingsPage != null) settingsPage.Visible = next == View.Settings;
-        if (main.Visible) RenderCards();
+        // 切页期间冻结重绘：布局与控件全部就位后一次性刷出，避免分块出现。
+        WorkspacePage? target = next switch
+        {
+            View.Mcp => mcpPage,
+            View.Gateway => gatewayPage,
+            View.Registration => registrationPage,
+            View.Settings => settingsPage,
+            _ => null
+        };
+        bool frozen = target != null && !target.Visible;
+        bool showSnapshot = frozen && snapshots.TryGetValue(next, out _);
+        if (showSnapshot)
+        {
+            snapshot.Image = snapshots[next];
+            snapshot.Bounds = main.Bounds;
+            snapshot.Visible = true;
+            snapshot.BringToFront();
+            snapshot.Update();
+        }
+        if (frozen) target!.FreezeRedraw();
+        try
+        {
+            main.Visible = next == View.Accounts;
+            if (mcpPage != null) mcpPage.Visible = next == View.Mcp;
+            if (next == View.Mcp) mcpPage?.LoadContent();
+            if (gatewayPage != null) gatewayPage.Visible = next == View.Gateway;
+            if (registrationPage != null) registrationPage.Visible = next == View.Registration;
+            if (settingsPage != null) settingsPage.Visible = next == View.Settings;
+        }
+        finally
+        {
+            if (frozen) target!.ThawRedraw();
+            if (showSnapshot) snapshot.Visible = false;
+        }
+        if (main.Visible && cardsDirty) RenderCards();
         UpdateNavigation();
     }
     private McpPage EnsureMcpPage()
@@ -242,6 +341,11 @@ internal sealed class SwitcherForm : Form
         mcpPage = Mount(new McpPage(mcpDetect, Clipboard.SetText, mcpProxySettingsFile));
         mcpPage.ProxyRunningChanged += running => SetMcpBadge(false, running);
         return mcpPage;
+    }
+    private void SetGatewayBadge(bool running)
+    {
+        gateway.BadgeText = running ? "运行中" : "";
+        gateway.AccessibleDescription = running ? "模拟网关运行中" : "模拟网关已停止";
     }
     private void SetMcpBadge(bool starting, bool running)
     {
@@ -292,7 +396,9 @@ internal sealed class SwitcherForm : Form
     }
     private void RenderCards()
     {
+        cardsDirty = false;
         deck.SuspendLayout(); scroll.Value = 0;
+
         try
         {
             while (deck.Controls.Count > 0) deck.Controls[0].Dispose();
@@ -339,8 +445,9 @@ internal sealed class SwitcherForm : Form
             } : TimeSpan.Zero;
             if (usageLoading.Contains(slot.Id) || usageUpdated.TryGetValue(slot.Id, out var updated) && now - updated < lifetime) continue;
             usageLoading.Add(slot.Id);
+            bool hasValue = usage.TryGetValue(slot.Id, out var shown) && shown.State != McpUsageState.Loading;
             usage[slot.Id] = McpUsageDisplay.Loading;
-            deck.Controls.OfType<AccountCard>().FirstOrDefault(card => card.Account.Id == slot.Id)?.SetUsage(McpUsageDisplay.Loading);
+            if (!hasValue) deck.Controls.OfType<AccountCard>().FirstOrDefault(item => item.Account.Id == slot.Id)?.SetUsage(McpUsageDisplay.Loading);
             _ = RefreshUsageAsync(slot.Id, usageRevision);
         }
         if (usageRefreshPending && usageLoading.Count == 0) usageRefreshPending = false;
@@ -475,7 +582,7 @@ internal sealed class SwitcherForm : Form
     {
         try
         {
-            state = store.Read(); usageRevision++; usageRefreshPending = false; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); RenderCards();
+            state = store.Read(); usageRevision++; usageRefreshPending = false; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); cardsDirty = true; RenderCards();
         }
         catch (Exception e) { state = null; current.Text = "读取失败"; RenderCards(); ShowFailure(e); }
         UpdateState();
