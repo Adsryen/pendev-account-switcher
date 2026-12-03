@@ -48,6 +48,7 @@ internal sealed class McpBridge : IAsyncDisposable
     private readonly Action<McpProxyCall>? requestLog;
     private readonly IHttpContextAccessor httpContext;
     private readonly AgentConnection catalog;
+    private readonly HashSet<string> localHosts = LocalIpv4Hosts();
     private string token;
     internal string Token => Volatile.Read(ref token);
     internal int ListeningPort => new Uri(app.Urls.Single()).Port;
@@ -64,7 +65,7 @@ internal sealed class McpBridge : IAsyncDisposable
         this.command = command;
         this.arguments = arguments;
         this.token = token;
-        catalog = new AgentConnection(command, arguments, new AgentRoute("catalog", "PenAccountSwitcher"));
+        catalog = new AgentConnection(command, arguments, new AgentRoute("catalog", "PenAccountSwitcher"), false);
         targetUri = TargetFileUri(targetFile);
         this.requestLog = requestLog;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
@@ -89,12 +90,9 @@ internal sealed class McpBridge : IAsyncDisposable
             var advertised = Volatile.Read(ref published);
             try
             {
-                if (!string.Equals(req.Host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(req.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(req.Host.Host, advertised?.Host, StringComparison.OrdinalIgnoreCase))
+                if (!IsAllowedHost(req.Host.Host, advertised, localHosts))
                 { http.Response.StatusCode = statusCode = StatusCodes.Status403Forbidden; return; }
-                if (req.Headers.TryGetValue("Origin", out var origin) && !string.Equals(origin, "http://" + req.Host, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(origin, advertised?.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
+                if (req.Headers.TryGetValue("Origin", out var origin) && !IsAllowedOrigin(origin.ToString(), req.Scheme, req.Host, advertised, localHosts))
                 { http.Response.StatusCode = statusCode = StatusCodes.Status403Forbidden; return; }
                 var auth = req.Headers.Authorization.ToString();
                 if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(auth), Encoding.ASCII.GetBytes("Bearer " + Token)))
@@ -131,7 +129,42 @@ internal sealed class McpBridge : IAsyncDisposable
     {
         if (value.HostNameType != UriHostNameType.IPv4 || value.IsLoopback || value.Host == "0.0.0.0")
             throw new ArgumentException("MCP 代理客户端地址需要使用可达的 IPv4。", nameof(value));
+        lock (localHosts) localHosts.Add(value.Host);
         Volatile.Write(ref published, value);
+    }
+
+    private static HashSet<string> LocalIpv4Hosts()
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "127.0.0.1", "localhost" };
+        try
+        {
+            foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                foreach (var address in adapter.GetIPProperties().UnicastAddresses)
+                    if (address.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        result.Add(address.Address.ToString());
+            }
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { }
+        return result;
+    }
+
+    internal static bool IsAllowedHost(string host, Uri? advertised, IEnumerable<string> localAddresses)
+    {
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(host, advertised?.Host, StringComparison.OrdinalIgnoreCase)) return true;
+        return localAddresses.Contains(host, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsAllowedOrigin(string origin, string requestScheme, HostString requestHost, Uri? advertised,
+        IEnumerable<string> localAddresses)
+    {
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var value)) return false;
+        int requestPort = requestHost.Port ?? (string.Equals(requestScheme, "https", StringComparison.OrdinalIgnoreCase) ? 443 : 80);
+        return string.Equals(value.Scheme, requestScheme, StringComparison.OrdinalIgnoreCase) && value.Port == requestPort &&
+            IsAllowedHost(value.Host, advertised, localAddresses);
     }
 
     internal void UpdateTargetFile(string? value) => Volatile.Write(ref targetUri, TargetFileUri(value));
@@ -174,7 +207,7 @@ internal sealed class McpBridge : IAsyncDisposable
         if (httpContext.HttpContext != null) httpContext.HttpContext.Items[AgentRouteItemKey] = route;
         if (request.Name == TargetToolName) return ValueTask.FromResult(TargetResult(TargetUri, route));
         request.Name = ForwardToolName(request.Name);
-        return Forward(route, async (client, token) =>
+        Func<McpClient, CancellationToken, ValueTask<CallToolResult>> action = async (client, token) =>
         {
             string? target = TargetUri;
             if (target != null)
@@ -188,7 +221,8 @@ internal sealed class McpBridge : IAsyncDisposable
                 if (acceptsUri) ApplyTarget(request, target);
             }
             return await client.CallToolAsync(request, token).ConfigureAwait(false);
-        }, ct);
+        };
+        return request.Name == NativeSpawnAgentsToolName ? ForwardCoordinator(action, ct) : Forward(route, action, ct);
     }
 
     private string? Header(string name)
@@ -325,6 +359,9 @@ internal sealed class McpBridge : IAsyncDisposable
         return result.ToArray();
     }
 
+    internal static IList<string> ConnectionArguments(IReadOnlyList<string> arguments, string agentName, bool includeAgentArgument) =>
+        includeAgentArgument ? AgentArguments(arguments, agentName) : arguments.ToList();
+
     internal static Tool TargetTool(string? targetUri) => new()
     {
         Name = TargetToolName,
@@ -430,6 +467,19 @@ internal sealed class McpBridge : IAsyncDisposable
         return await agent.Invoke(action, lifetime.Token).ConfigureAwait(false);
     }
 
+    private async ValueTask<T> ForwardCoordinator<T>(Func<McpClient, CancellationToken, ValueTask<T>> action, CancellationToken ct)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, stopping.Token);
+        lifetime.CancelAfter(TimeSpan.FromMinutes(4));
+        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+        {
+            Command = command,
+            Arguments = arguments.ToList(),
+            Name = "pencil-spawn-coordinator-" + Guid.NewGuid().ToString("N")
+        }), cancellationToken: lifetime.Token).ConfigureAwait(false);
+        return await action(client, lifetime.Token).ConfigureAwait(false);
+    }
+
     internal static void EnsureAgentName(string agentId, string existingName, string requestedName)
     {
         if (!string.Equals(existingName, requestedName, StringComparison.Ordinal))
@@ -451,7 +501,7 @@ internal sealed class McpBridge : IAsyncDisposable
         }
     }
 
-    private sealed class AgentConnection(string command, IReadOnlyList<string> arguments, AgentRoute route) : IAsyncDisposable
+    private sealed class AgentConnection(string command, IReadOnlyList<string> arguments, AgentRoute route, bool includeAgentArgument = true) : IAsyncDisposable
     {
         private readonly SemaphoreSlim gate = new(1, 1);
         private McpClient? client;
@@ -465,8 +515,8 @@ internal sealed class McpBridge : IAsyncDisposable
                 client ??= await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
                 {
                     Command = command,
-                    Arguments = AgentArguments(arguments, route.Name),
-                    Name = "pencil-" + route.Id
+                    Arguments = ConnectionArguments(arguments, route.Name, includeAgentArgument),
+                    Name = includeAgentArgument ? "pencil-" + route.Id : "pencil-coordinator"
                 }), cancellationToken: ct).ConfigureAwait(false);
                 return await action(client, ct).ConfigureAwait(false);
             }

@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Protocol;
 
 namespace PenAccounts;
@@ -85,7 +86,7 @@ internal static class Fixture
             int uiUsageCalls = 0;
             using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile,
                 usageLoader: (_, _) => { uiUsageCalls++; return Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5)); },
-                mcpProxySettingsFile: uiMcpFile, accountPoolSettingsFile: uiPoolFile))
+                mcpProxySettingsFile: uiMcpFile, accountPoolSettingsFile: uiPoolFile, closeToTray: false))
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
@@ -226,14 +227,23 @@ internal static class Fixture
             }
             var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException("window placement was not saved on close");
             Check(savedWindow is { Width: >= 750, Height: >= 500 }, "window placement dimensions");
+            using (var trayForm = new SwitcherForm(uiStore, () => false, () => { },
+                windowPlacementFile: Path.Combine(temp.FullName, "tray-window.json"),
+                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable),
+                mcpProxySettingsFile: Path.Combine(temp.FullName, "tray-mcp-proxy.json"), closeToTray: true))
+            {
+                trayForm.Opacity = 0; trayForm.Show(); Application.DoEvents(); trayForm.Close(); Application.DoEvents();
+                Check(trayForm.MinimizedToTray, "window close minimizes to system tray");
+            }
             using (var restored = new SwitcherForm(uiStore, () => false, () => { }, windowPlacementFile: windowFile,
                 usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable), mcpProxySettingsFile: uiMcpFile,
-                accountPoolSettingsFile: uiPoolFile))
+                accountPoolSettingsFile: uiPoolFile, closeToTray: false))
                 Check(restored.StartPosition == FormStartPosition.Manual && restored.Bounds.Size == savedWindow.Bounds.Size, "window placement was not restored");
             var area = Screen.PrimaryScreen!.WorkingArea;
             var normalized = WindowPlacementStore.Normalize(new WindowPlacement(1, -50000, -50000, 120, 100, true), new Size(750, 500), [area], area);
             Check(normalized.Width >= 750 && normalized.Height >= 500 && area.IntersectsWith(normalized.Bounds) && normalized.Maximized, "window placement normalization");
             logs.Add("PASS window size, position and maximized state persistence with off-screen recovery");
+            logs.Add("PASS close button minimizes to system tray while explicit disposal exits");
             logs.Add("PASS WinForms selection, switch-and-launch and previous-account buttons (fixture launcher)");
             var poolState = uiStore.Read();
             var poolUsage = new Dictionary<Guid, McpUsageDisplay> {
@@ -249,7 +259,7 @@ internal static class Fixture
                 usageLoader: (id, _) => Task.FromResult(id == poolState.Active
                     ? new McpUsageDisplay(McpUsageState.Available, 5, 5)
                     : new McpUsageDisplay(McpUsageState.Available, 1, 5)),
-                mcpProxySettingsFile: uiMcpFile, accountPoolSettingsFile: uiPoolFile))
+                mcpProxySettingsFile: uiMcpFile, accountPoolSettingsFile: uiPoolFile, closeToTray: false))
             {
                 poolForm.Opacity = 0; poolForm.ShowInTaskbar = false; poolForm.Show();
                 for (int attempt = 0; attempt < 50 && uiStore.Read().Active == poolState.Active; attempt++)
@@ -288,7 +298,7 @@ internal static class Fixture
             int opens = 0;
             using (var window = new SwitcherForm(history, () => false, () => opens++, windowPlacementFile: Path.Combine(temp.FullName, "history-window.json"),
                 usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 4, 5)),
-                mcpProxySettingsFile: Path.Combine(temp.FullName, "history-mcp-proxy.json")))
+                mcpProxySettingsFile: Path.Combine(temp.FullName, "history-mcp-proxy.json"), closeToTray: false))
             {
                 window.Opacity = 0; window.ShowInTaskbar = false; window.Show(); Application.DoEvents();
                 var controls = Descendants(window).ToList();
@@ -447,7 +457,7 @@ internal static class Fixture
             using (var autoStartForm = new SwitcherForm(uiStore, () => false, () => { },
                 windowPlacementFile: Path.Combine(temp.FullName, "auto-start-window.json"),
                 usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable),
-                mcpProxySettingsFile: proxySettingsFile, mcpDetect: () => missingAutoStart))
+                mcpProxySettingsFile: proxySettingsFile, mcpDetect: () => missingAutoStart, closeToTray: false))
             {
                 autoStartForm.Opacity = 0; autoStartForm.ShowInTaskbar = false; autoStartForm.Show(); Application.DoEvents();
                 var autoPage = Descendants(autoStartForm).OfType<McpPage>().Single();
@@ -499,6 +509,8 @@ internal static class Fixture
                 McpBridge.AgentArguments(["--app", "desktop"], "订单导入").SequenceEqual(["--app", "desktop", "--agent", "订单导入"]) &&
                 McpBridge.AgentArguments(LocalMcpConfig.Arguments, "订单导入").SequenceEqual(
                     ["--app", "desktop", "-enable_spawn_agents", "-enable_open_canvas", "-enable_start_task", "--agent", "订单导入"]) &&
+                McpBridge.ConnectionArguments(LocalMcpConfig.Arguments, "协调器", false).SequenceEqual(LocalMcpConfig.Arguments) &&
+                McpBridge.ConnectionArguments(LocalMcpConfig.Arguments, "订单导入", true).Last() == "订单导入" &&
                 McpBridge.TargetTool(targetUri).Description!.Contains(targetUri, StringComparison.Ordinal) &&
                 ((TextContentBlock)targetResult.Content.Single()).Text.Contains(targetUri, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&
@@ -514,6 +526,14 @@ internal static class Fixture
             var logSample = new McpProxyCall(new DateTimeOffset(2026, 12, 3, 10, 20, 30, TimeSpan.FromHours(8)), "192.168.1.20", "POST", "/mcp", 401, 17, "lane-2", "订单导入");
             Check(logSample.Display.Contains("192.168.1.20") && logSample.Display.Contains("POST") && logSample.Display.Contains("401") &&
                 logSample.Display.Contains("agent=lane-2") && logSample.Display.Contains("name=订单导入") && !logSample.Display.Contains(stableToken), "proxy request log formatting");
+            var localProxyAddresses = new[] { "192.168.0.36", "192.168.16.1", "172.23.64.1" };
+            var displayedEndpoint = new Uri("http://192.168.16.1:17834/mcp");
+            Check(McpBridge.IsAllowedHost("192.168.0.36", displayedEndpoint, localProxyAddresses) &&
+                McpBridge.IsAllowedHost("172.23.64.1", displayedEndpoint, localProxyAddresses) &&
+                !McpBridge.IsAllowedHost("203.0.113.20", displayedEndpoint, localProxyAddresses) &&
+                McpBridge.IsAllowedOrigin("http://192.168.0.36:17834", "http", new HostString("192.168.0.36", 17834), displayedEndpoint, localProxyAddresses) &&
+                !McpBridge.IsAllowedOrigin("http://203.0.113.20:17834", "http", new HostString("192.168.0.36", 17834), displayedEndpoint, localProxyAddresses),
+                "proxy accepts every local IPv4 while rejecting non-local hosts and origins");
             string proxyLogDirectory = Path.Combine(temp.FullName, "proxy-logs");
             McpProxyLog.Append("[10:20:30] first", proxyLogDirectory, new DateTimeOffset(2026, 12, 2, 10, 20, 30, TimeSpan.FromHours(8)));
             string proxyLogPath = McpProxyLog.Append("[10:21:30] agent=lane-2", proxyLogDirectory,

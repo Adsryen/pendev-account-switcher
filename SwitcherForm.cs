@@ -8,6 +8,9 @@ internal sealed class SwitcherForm : Form
     private readonly Func<bool> running;
     private readonly Action launch;
     private readonly Func<Task<bool>> closePen;
+    private readonly bool closeToTray;
+    private readonly NotifyIcon trayIcon;
+    private readonly ContextMenuStrip trayMenu;
     private readonly Panel rail = new RoundedPanel(), main = new RoundedPanel(), cards = new RoundedPanel() { AccessibleName = "账号卡片" };
     private readonly Label title = LabelOf(24, true), subtitle = LabelOf(9), section = LabelOf(11, true), feedback = LabelOf(9),
         status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
@@ -21,6 +24,7 @@ internal sealed class SwitcherForm : Form
     private enum View { Accounts, Mcp, Registration, Settings }
     private View view;
     private bool closeAfterStop;
+    private bool exitRequested;
     private readonly Panel deck = new();
     private readonly SlimScrollBar scroll = new() { Visible = false };
     private readonly Label shortcut = LabelOf(8);
@@ -51,9 +55,10 @@ internal sealed class SwitcherForm : Form
 
     public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null,
         McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null,
-        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null)
+        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null, bool closeToTray = true)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
+        this.closeToTray = closeToTray;
         this.mcpUsageClient = mcpUsageClient ?? new McpUsageClient(); ownsMcpUsageClient = mcpUsageClient == null;
         this.usageLoader = usageLoader ?? LoadUsageAsync;
         this.windowPlacementFile = windowPlacementFile ?? WindowPlacementStore.DefaultPath;
@@ -110,10 +115,30 @@ internal sealed class SwitcherForm : Form
                 SetMcpBadge(false, page.ProxyRunning);
             }
         };
-        FormClosed += (_, _) => { clock.Dispose(); usageCancellation.Cancel(); usageCancellation.Dispose(); if (ownsMcpUsageClient) this.mcpUsageClient.Dispose(); };
-        FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
         using (var icon = new Icon(resource)) Icon = (Icon)icon.Clone();
+        trayMenu = new ContextMenuStrip();
+        var restoreFromTray = new ToolStripMenuItem("打开 Pen 账号切换器");
+        var exitFromTray = new ToolStripMenuItem("退出");
+        trayMenu.Items.AddRange([restoreFromTray, new ToolStripSeparator(), exitFromTray]);
+        trayIcon = new NotifyIcon { Icon = (Icon)Icon.Clone(), Text = "Pen 账号切换器", ContextMenuStrip = trayMenu, Visible = false };
+        restoreFromTray.Click += (_, _) => RestoreFromTray();
+        trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        exitFromTray.Click += (_, _) => { exitRequested = true; Close(); };
+        FormClosed += (_, _) => {
+            trayIcon.Visible = false; trayIcon.Dispose(); trayMenu.Dispose();
+            clock.Dispose(); usageCancellation.Cancel(); usageCancellation.Dispose(); if (ownsMcpUsageClient) this.mcpUsageClient.Dispose();
+        };
+        FormClosing += (_, e) => {
+            if (e.CloseReason == CloseReason.UserClosing && closeToTray && !exitRequested)
+            {
+                e.Cancel = true; HideToTray(); return;
+            }
+            if (busy && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true; exitRequested = false; trayIcon.Visible = closeToTray;
+            }
+        };
         FormClosing += async (_, e) => {
             if (e.Cancel || closeAfterStop || (mcpPage?.NeedsShutdown != true && registrationPage?.NeedsShutdown != true)) return;
             e.Cancel = true;
@@ -132,6 +157,22 @@ internal sealed class SwitcherForm : Form
         KeyPreview = true; KeyDown += (_, e) => { if (main.Visible && e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; } };
         Arrange();
     }
+    private void HideToTray()
+    {
+        SaveWindowPlacement();
+        ShowInTaskbar = false;
+        trayIcon.Visible = true;
+        Hide();
+    }
+    private void RestoreFromTray()
+    {
+        trayIcon.Visible = false;
+        ShowInTaskbar = true;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+    internal bool MinimizedToTray => trayIcon.Visible && !Visible && !ShowInTaskbar;
     private void SaveWindowPlacement()
     {
         try { WindowPlacementStore.Save(this, windowPlacementFile); }
