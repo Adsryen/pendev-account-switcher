@@ -120,14 +120,34 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
 
     internal async Task SubmitProfileAsync(string displayName, string password, CancellationToken cancellationToken)
     {
-        await EvaluateAsync(ProfileScript(displayName, password), cancellationToken);
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(45);
-        while (DateTimeOffset.UtcNow < deadline)
+        for (int attempt = 1; attempt <= 2; attempt++)
         {
-            if (!await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"]')", cancellationToken)) return;
-            await Task.Delay(350, cancellationToken);
+            await FillProfileFieldAsync(false, displayName, cancellationToken);
+            await FillProfileFieldAsync(true, password, cancellationToken);
+            if (!await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken))
+                throw new InvalidOperationException("Chrome 页面没有保留姓名或账号密码输入值。");
+            await EvaluateAsync(ProfileSubmitScript(displayName, password), cancellationToken, true);
+            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(18);
+            var submittedAt = DateTimeOffset.UtcNow;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                if (!await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"],input[type=\"password\"]')", cancellationToken)) return;
+                bool retained = await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken);
+                if (!retained && DateTimeOffset.UtcNow - submittedAt > TimeSpan.FromSeconds(2)) break;
+                await Task.Delay(350, cancellationToken);
+            }
+            if (attempt < 2) await Task.Delay(500, cancellationToken);
         }
         throw new TimeoutException("姓名和密码提交后账号创建没有完成。" + await PageStatusAsync(cancellationToken));
+    }
+
+    private async Task FillProfileFieldAsync(bool password, string value, CancellationToken cancellationToken)
+    {
+        await EvaluateAsync(ProfileFocusScript(password), cancellationToken, true);
+        using (await CommandAsync("Input.insertText", new { text = value }, cancellationToken)) { }
+        await Task.Delay(180, cancellationToken);
+        if (!await EvaluateBooleanAsync(ProfileFieldValueScript(password, value), cancellationToken))
+            throw new InvalidOperationException(password ? "Chrome 页面账号密码填充失败。" : "Chrome 页面姓名填充失败。");
     }
 
     internal async Task<string> CompleteDeviceAuthorizationAsync(Uri verificationUri, CancellationToken cancellationToken)
@@ -206,12 +226,30 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "const target=controls.find(x=>/(重新获取|重新发送|再次发送|获取新验证码|resend|send again|get new code)/i.test((x.innerText||x.textContent||'').trim()));" +
         "if(!target)return false;target.click();return true;})()";
 
-    internal static string ProfileScript(string displayName, string password) =>
-        "(async() => { const inputs=[...document.querySelectorAll('input')].filter(x=>x.offsetParent!==null&&!x.disabled);" +
-        "const name=inputs.find(x=>x.autocomplete==='name'||x.name==='realName'||x.id?.toLowerCase().includes('name'))||inputs.find(x=>x.type!=='password'&&x.type!=='email'&&x.type!=='hidden'&&!x.readOnly); const password=inputs.find(x=>x.autocomplete==='new-password'||x.type==='password');" +
-        "if(!name||!password) throw new Error('profile inputs not found'); const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;" +
-        "for(const [input,value] of [[name," + JsonSerializer.Serialize(displayName) + "],[password," + JsonSerializer.Serialize(password) + "]]){set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}" +
-        "name.blur();password.blur();await new Promise(resolve=>setTimeout(resolve,180)); password.closest('form')?.requestSubmit(); return true; })()";
+    internal static string ProfileFocusScript(bool password) =>
+        "(()=>{const inputs=[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0&&!x.disabled&&!x.readOnly);" +
+        "const input=" + (password
+            ? "inputs.find(x=>x.autocomplete==='new-password'||x.type==='password')"
+            : "inputs.find(x=>x.autocomplete==='name'||x.name==='realName'||x.id?.toLowerCase().includes('name'))||inputs.find(x=>x.type!=='password'&&x.type!=='email'&&x.type!=='hidden')") + ";" +
+        "if(!input)throw new Error('profile input not found');input.focus();input.select();" +
+        "const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(input,'');" +
+        "input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward',data:null}));return true;})()";
+
+    internal static string ProfileFieldValueScript(bool password, string value) =>
+        "(()=>{const inputs=[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0&&!x.disabled);const input=" +
+        (password ? "inputs.find(x=>x.autocomplete==='new-password'||x.type==='password')"
+            : "inputs.find(x=>x.autocomplete==='name'||x.name==='realName'||x.id?.toLowerCase().includes('name'))||inputs.find(x=>x.type!=='password'&&x.type!=='email'&&x.type!=='hidden')") +
+        ";return !!input&&input.value===" + JsonSerializer.Serialize(value) + ";})()";
+
+    internal static string ProfileValueScript(string displayName, string password) =>
+        "(" + ProfileFieldValueScript(false, displayName) + "&&" + ProfileFieldValueScript(true, password) + ")";
+
+    internal static string ProfileSubmitScript(string displayName, string password) =>
+        "(()=>{if(!" + ProfileValueScript(displayName, password) + ")throw new Error('profile values missing before submit');" +
+        "const password=[...document.querySelectorAll('input')].find(x=>x.getClientRects().length>0&&!x.disabled&&(x.autocomplete==='new-password'||x.type==='password'));" +
+        "const form=password?.closest('form');const controls=[...(form||document).querySelectorAll('button,input[type=submit],[role=button]')].filter(x=>x.getClientRects().length>0&&!x.disabled);" +
+        "const submit=controls.find(x=>/(创建账号|create account|sign up|完成注册|continue)/i.test((x.innerText||x.value||x.textContent||'').trim()))||controls.find(x=>x.type==='submit');" +
+        "if(!submit)throw new Error('profile submit control not found');submit.focus();submit.click();return true;})()";
 
     internal static string DeviceAuthorizationScript(bool click) =>
         "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled;const path=location.pathname;" +
@@ -253,9 +291,9 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         return result.RootElement.GetProperty("result").GetProperty("result").TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.True;
     }
 
-    private async Task EvaluateAsync(string expression, CancellationToken cancellationToken)
+    private async Task EvaluateAsync(string expression, CancellationToken cancellationToken, bool userGesture = false)
     {
-        using var result = await CommandAsync("Runtime.evaluate", new { expression, awaitPromise = true, returnByValue = true }, cancellationToken);
+        using var result = await CommandAsync("Runtime.evaluate", new { expression, awaitPromise = true, returnByValue = true, userGesture }, cancellationToken);
         if (result.RootElement.TryGetProperty("error", out var error)) throw new InvalidOperationException("Chrome 调试命令失败：" + error.GetRawText());
         var body = result.RootElement.GetProperty("result");
         if (body.TryGetProperty("exceptionDetails", out var details))

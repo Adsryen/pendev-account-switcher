@@ -75,11 +75,13 @@ internal static class Fixture
             var uiB = uiStore.NameSlot("B");
             var uiLive = Path.Combine(uiRoot, Modern);
             var windowFile = Path.Combine(temp.FullName, "window.json");
+            var uiMcpFile = Path.Combine(temp.FullName, "ui-mcp-proxy.json");
             File.WriteAllText(uiLive, A);
             int launched = 0;
             int uiUsageCalls = 0;
             using (var form = new SwitcherForm(uiStore, () => false, () => launched++, windowPlacementFile: windowFile,
-                usageLoader: (_, _) => { uiUsageCalls++; return Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5)); }))
+                usageLoader: (_, _) => { uiUsageCalls++; return Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 2, 5)); },
+                mcpProxySettingsFile: uiMcpFile))
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
@@ -92,6 +94,10 @@ internal static class Fixture
                 var page = Descendants(form).OfType<McpPage>().Single();
                 Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
                 var bind = Descendants(page).OfType<ComboBox>().Single();
+                Check(Descendants(page).OfType<ProductTextBox>().Any(box => box.AccessibleName == "代理令牌") &&
+                    Descendants(page).OfType<Button>().Any(button => button.Text == "复制令牌") &&
+                    Descendants(page).OfType<Button>().Any(button => button.Text == "显示") &&
+                    Descendants(page).OfType<CheckBox>().Any(button => button.AccessibleName == "自动启动 MCP 代理"), "proxy token and auto-start controls");
                 Check(bind.Text == "127.0.0.1", "default binding");
                 bind.SelectedIndex = 1;
                 components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
@@ -161,7 +167,7 @@ internal static class Fixture
             var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException("window placement was not saved on close");
             Check(savedWindow is { Width: >= 750, Height: >= 500 }, "window placement dimensions");
             using (var restored = new SwitcherForm(uiStore, () => false, () => { }, windowPlacementFile: windowFile,
-                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable)))
+                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable), mcpProxySettingsFile: uiMcpFile))
                 Check(restored.StartPosition == FormStartPosition.Manual && restored.Bounds.Size == savedWindow.Bounds.Size, "window placement was not restored");
             var area = Screen.PrimaryScreen!.WorkingArea;
             var normalized = WindowPlacementStore.Normalize(new WindowPlacement(1, -50000, -50000, 120, 100, true), new Size(750, 500), [area], area);
@@ -194,7 +200,8 @@ internal static class Fixture
             File.WriteAllText(activeFile, A.Replace("a@example.invalid", "guest@example.invalid"));
             int opens = 0;
             using (var window = new SwitcherForm(history, () => false, () => opens++, windowPlacementFile: Path.Combine(temp.FullName, "history-window.json"),
-                usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 4, 5))))
+                usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 4, 5)),
+                mcpProxySettingsFile: Path.Combine(temp.FullName, "history-mcp-proxy.json")))
             {
                 window.Opacity = 0; window.ShowInTaskbar = false; window.Show(); Application.DoEvents();
                 var controls = Descendants(window).ToList();
@@ -247,14 +254,14 @@ internal static class Fixture
             }
             using (var dialog = new Form())
             {
-                dialog.Controls.Add(new McpPage(() => detected, text => copied = text));
+                dialog.Controls.Add(new McpPage(() => detected, text => copied = text, Path.Combine(temp.FullName, "dialog-mcp-proxy.json")));
                 dialog.Opacity = 0; dialog.ShowInTaskbar = false; dialog.Show();
                 Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").PerformClick();
                 Check(copied == detected.Json && copied == Descendants(dialog).OfType<TextBox>().Single(c => c.AccessibleName == "本机配置 JSON").Text, "copy differs from preview");
             }
             var missing = LocalMcpConfig.Resolve(overrideExe + ".missing", install, install);
             Check(missing.Json == null && missing.Message.Contains("PEN_MCP_EXE"), "missing override");
-            using (var dialog = new McpPage(() => missing, _ => throw new Exception("unexpected copy")))
+            using (var dialog = new McpPage(() => missing, _ => throw new Exception("unexpected copy"), Path.Combine(temp.FullName, "missing-mcp-proxy.json")))
             {
                 Check(!Descendants(dialog).OfType<Button>().Single(b => b.Text == "复制配置").Enabled, "missing exe copy enabled");
             }
@@ -320,9 +327,35 @@ internal static class Fixture
             Check(available.Version > new Version(0, 2, 0) && available.Portable!.AbsolutePath.EndsWith(assets[0].name) && available.Installer!.AbsolutePath.EndsWith(assets[1].name), "release asset mapping");
             Check(Updates.Parse(published.Replace("setup.msi", "source.tar"))!.Installer == null && Updates.Parse(published.Replace("false", "true")) == null, "missing or prerelease update");
             logs.Add("PASS stable version comparison and official ZIP/MSI download selection");
-            Check(McpPage.ClientEndpoint("https://pen.example.invalid:8443").AbsoluteUri == "https://pen.example.invalid:8443/mcp", "advertised endpoint");
+            Check(McpPage.ClientEndpoint("http://192.168.1.20:17834").AbsoluteUri == "http://192.168.1.20:17834/mcp" &&
+                McpPage.PreferredIPv4([IPAddress.Parse("8.8.8.8"), IPAddress.Parse("192.168.1.20")]) == "192.168.1.20" &&
+                IPAddress.TryParse(McpPage.DefaultIPv4(), out var detectedIPv4) && detectedIPv4.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork,
+                "advertised IPv4 endpoint");
             Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://0.0.0.0:17834/mcp"), "wildcard copied to client");
-            logs.Add("PASS advertised endpoint accepts mapped authority and excludes wildcard URL");
+            Expect<ArgumentException>(() => McpPage.ClientEndpoint("http://desktop-ryen:17834/mcp"), "host alias copied to client");
+            using (var proxyConfig = System.Text.Json.JsonDocument.Parse(McpPage.ProxyConfig("http://192.168.1.20:17834/mcp", "fixture-token")))
+                Check(proxyConfig.RootElement.GetProperty("headers").GetProperty("Authorization").GetString() == "Bearer fixture-token", "proxy token config");
+            logs.Add("PASS advertised endpoint uses IPv4, rejects aliases and includes proxy token");
+            var proxySettingsFile = Path.Combine(temp.FullName, "mcp-proxy.json");
+            Check(McpProxySettings.Load(proxySettingsFile) == McpProxyConfig.Default, "proxy settings defaults");
+            var savedProxy = new McpProxyConfig("0.0.0.0", 18901, "http://192.168.1.20:18901/mcp", true);
+            McpProxySettings.Save(savedProxy, proxySettingsFile);
+            Check(McpProxySettings.Load(proxySettingsFile) == savedProxy, "proxy settings round trip");
+            File.WriteAllText(proxySettingsFile, "{broken");
+            Check(McpProxySettings.Load(proxySettingsFile) == McpProxyConfig.Default, "proxy settings corrupt fallback");
+            McpProxySettings.Save(savedProxy, proxySettingsFile);
+            var missingAutoStart = LocalMcpConfig.Resolve(Path.Combine(temp.FullName, "missing-auto-start.exe"), temp.FullName, temp.FullName);
+            using (var autoStartForm = new SwitcherForm(uiStore, () => false, () => { },
+                windowPlacementFile: Path.Combine(temp.FullName, "auto-start-window.json"),
+                usageLoader: (_, _) => Task.FromResult(McpUsageDisplay.Unavailable),
+                mcpProxySettingsFile: proxySettingsFile, mcpDetect: () => missingAutoStart))
+            {
+                autoStartForm.Opacity = 0; autoStartForm.ShowInTaskbar = false; autoStartForm.Show(); Application.DoEvents();
+                var autoPage = Descendants(autoStartForm).OfType<McpPage>().Single();
+                Check(autoPage.ProxyStatus == missingAutoStart.Message, "proxy auto-start attempt");
+                autoStartForm.Close();
+            }
+            logs.Add("PASS MCP proxy settings persist and startup toggle triggers an automatic start attempt");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true);
             RegistrationSettings.Save(registrationConfig, registrationFile);
@@ -388,8 +421,10 @@ internal static class Fixture
                 !ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录", true) &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
-                ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("new-password") &&
-                ChromeCdpClient.ProfileScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
+                ChromeCdpClient.ProfileFocusScript(false).Contains("InputEvent") && ChromeCdpClient.ProfileFocusScript(true).Contains("new-password") &&
+                ChromeCdpClient.ProfileFieldValueScript(false, "Pen User").Contains("Pen User") &&
+                ChromeCdpClient.ProfileSubmitScript("Pen User", "FixturePass2468").Contains("创建账号") &&
+                ChromeCdpClient.ProfileSubmitScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
             var generatedPassword = RegistrationPage.GeneratePassword();
             var generatedName = RegistrationPage.GenerateDisplayName();
             Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit) &&

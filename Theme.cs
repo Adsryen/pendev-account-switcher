@@ -48,6 +48,7 @@ internal static class Look
             case "close": Line(5, 5, 19, 19); Line(19, 5, 5, 19); break;
             case "sliders": Line(3, 7, 6, 7); g.DrawEllipse(p, 6, 4, 6, 6); Line(12, 7, 21, 7); Line(3, 17, 12, 17); g.DrawEllipse(p, 12, 14, 6, 6); Line(18, 17, 21, 17); break;
             case "appearance": g.DrawEllipse(p, 3, 3, 18, 18); using (var ink = new SolidBrush(Appearance.Ink(color))) g.FillPie(ink, 3, 3, 18, 18, -90, 180); break;
+            case "eye": g.DrawArc(p, 3, 7, 18, 10, 200, 140); g.DrawArc(p, 3, 7, 18, 10, 20, 140); g.DrawEllipse(p, 9, 7, 6, 6); break;
             case "terminal": g.DrawRectangle(p, 2, 4, 20, 16); Line(6, 8, 10, 12); Line(10, 12, 6, 16); Line(13, 16, 17, 16); break;
             case "copy": g.DrawRectangle(p, 8, 8, 12, 13); Line(4, 16, 4, 3); Line(4, 3, 15, 3); break;
             case "download": Line(12, 3, 12, 15); Line(7, 10, 12, 15); Line(12, 15, 17, 10); Line(4, 16, 4, 20); Line(4, 20, 20, 20); Line(20, 20, 20, 16); break;
@@ -100,6 +101,35 @@ internal sealed class ActionButton : Button
         if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), SelectedTab ? Color.FromArgb(215, 197, 255) : ink);
         Look.Text(g, Text, Font, ink, new(left + icon + gap, 0, Math.Max(1, Width - left - icon - gap - this.U(3)), Height));
         if (Focused && ShowFocusCues) { var f = r; f.Inflate(-this.U(3), -this.U(3)); ControlPaint.DrawFocusRectangle(g, f, ink, fill); }
+    }
+}
+
+internal sealed class ProductToggle : CheckBox
+{
+    internal ProductToggle()
+    {
+        AutoSize = false;
+        Height = 34;
+        MinimumSize = new Size(220, 34);
+        Dock = DockStyle.Top;
+        Cursor = Cursors.Hand;
+        Font = Look.Font(9.25f);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(PenAccounts.Appearance.Fill(Parent?.BackColor ?? Color.White));
+        int trackWidth = this.U(42), trackHeight = this.U(23);
+        var track = new Rectangle(Width - trackWidth - this.U(1), (Height - trackHeight) / 2, trackWidth, trackHeight);
+        Look.Surface(g, track, trackHeight / 2f, Checked ? Look.Purple : Color.FromArgb(202, 198, 211));
+        int knob = this.U(17), knobY = track.Y + (track.Height - knob) / 2;
+        int knobX = Checked ? track.Right - knob - this.U(3) : track.X + this.U(3);
+        using (var brush = new SolidBrush(Color.White)) g.FillEllipse(brush, knobX, knobY, knob, knob);
+        Look.Text(g, Text, Font, Enabled ? Look.Ink : Look.Muted, new Rectangle(0, 0, Math.Max(1, track.X - this.U(12)), Height));
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, new Rectangle(0, this.U(4), Math.Max(1, track.X - this.U(9)), Height - this.U(8)));
     }
 }
 

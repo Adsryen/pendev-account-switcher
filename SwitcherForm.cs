@@ -42,14 +42,19 @@ internal sealed class SwitcherForm : Form
     private static Label LabelOf(float size, bool bold = false) => new() { Font = Look.Font(size, bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Look.Ink };
 
     private readonly string windowPlacementFile;
+    private readonly string mcpProxySettingsFile;
+    private readonly Func<LocalMcpConfig> mcpDetect;
 
     public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null,
-        McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null)
+        McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null,
+        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
         this.mcpUsageClient = mcpUsageClient ?? new McpUsageClient(); ownsMcpUsageClient = mcpUsageClient == null;
         this.usageLoader = usageLoader ?? LoadUsageAsync;
         this.windowPlacementFile = windowPlacementFile ?? WindowPlacementStore.DefaultPath;
+        this.mcpProxySettingsFile = mcpProxySettingsFile ?? McpProxySettings.DefaultPath;
+        this.mcpDetect = mcpDetect ?? LocalMcpConfig.Detect;
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
         WindowPlacementStore.Restore(this, this.windowPlacementFile);
@@ -83,7 +88,10 @@ internal sealed class SwitcherForm : Form
         back.Click += async (_, _) => await SwitchSelected(state?.Previous);
         repair.Click += async (_, _) => await SwitchSelected(null, true);
         clock.Tick += (_, _) => { Appearance.Refresh(); QueueUsage(deck.Controls.OfType<AccountCard>().Select(card => card.Account)); UpdateState(); };
-        Shown += (_, _) => { Reload(); Appearance.Apply(this); clock.Start(); };
+        Shown += async (_, _) => {
+            Reload(); Appearance.Apply(this); clock.Start();
+            if (McpProxySettings.Load(this.mcpProxySettingsFile).AutoStart) await EnsureMcpPage().StartAutomatically();
+        };
         FormClosed += (_, _) => { clock.Dispose(); usageCancellation.Cancel(); usageCancellation.Dispose(); if (ownsMcpUsageClient) this.mcpUsageClient.Dispose(); };
         FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         using (var resource = typeof(SwitcherForm).Assembly.GetManifestResourceStream("PenAccounts.pen.ico")!)
@@ -158,7 +166,7 @@ internal sealed class SwitcherForm : Form
     private void Navigate(View next)
     {
         view = next;
-        if (next == View.Mcp && mcpPage == null) mcpPage = Mount(new McpPage(LocalMcpConfig.Detect, Clipboard.SetText));
+        if (next == View.Mcp) EnsureMcpPage();
         if (next == View.Registration && registrationPage == null) registrationPage = Mount(new RegistrationPage(store, running, Reload));
         if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage());
         main.Visible = next == View.Accounts;
@@ -168,6 +176,7 @@ internal sealed class SwitcherForm : Form
         if (main.Visible) RenderCards();
         UpdateNavigation();
     }
+    private McpPage EnsureMcpPage() => mcpPage ??= Mount(new McpPage(mcpDetect, Clipboard.SetText, mcpProxySettingsFile));
     private T Mount<T>(T page) where T : WorkspacePage
     {
         page.Visible = false; Controls.Add(page); page.Bounds = main.Bounds; Appearance.Apply(page);
