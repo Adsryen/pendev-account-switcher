@@ -39,6 +39,35 @@ MCPHub 或其他客户端连接后会看到 `pendev_proxy_target` 工具。选�
 
 MCP 代理日志按日期保存在 `%LOCALAPPDATA%\PenAccountSwitcher\logs\mcp-proxy-YYYY-MM-DD.log`，保留最近 14 天。MCP 页面启动时会回载最近 400 行，可使用“打开日志目录”查看完整文件，或使用“清空日志”删除本地代理日志。日志记录来源 IP、请求方法、状态码、耗时、Agent 标识和路由名称，不记录访问令牌。
 
+## 模拟网关
+
+Pen 的内置 designer agent（`pendev_spawn_agents` 拉起的那些指针）用的是 Pen 桌面端自己的模型：`%USERPROFILE%\.pencil\models.json` 决定 provider 的 `baseUrl` 与协议，`%USERPROFILE%\.pencil\agent-auth` 保存对应 API 密钥。也就是说，远端调用方的模型再强，画图这一步仍然跑在本机配置的那个中转上。
+
+侧栏「模拟网关」把这一层接管过来：
+
+1. 「上游模型 API」填写真正要用的地址、协议（`openai-responses` / `openai-completions` / `anthropic-messages`）、模型名和密钥。密钥由 DPAPI 按当前 Windows 用户加密，保存在 `%LOCALAPPDATA%\PenAccountSwitcher\model-gateway.json`。
+2. 「启动网关」在本机 `127.0.0.1:18777` 起一个 OpenAI 兼容端点，只接受本机连接与页面生成的网关令牌。上游是可选的默认值：调用方在 MCP 请求头里自带模型 API 时优先用它的，两边都没有就沿用 Pen 自己的 provider。
+2.1 模型名支持从上游拉取：「拉取模型」会请求 `<上游>/models`，把返回的 `data[].id` / `models[].id` / 裸数组填进下拉，直接选择即可，也可以手动输入。
+3. 「一键接管」把 `models.json` 里现有 provider 的 `baseUrl` 改写成网关地址，并把 `agent-auth` 里该 provider 的密钥换成网关令牌。provider 的 id 与模型列表保持不变，因此 Pen 桌面端的模型选择不用动。
+4. 之后 Pen 每次拉起内置 agent 都会重新读取这两个文件，请求经网关把模型名改写成上游模型、换成上游密钥再转发，调用方的模型额度就用在画布上了。全程不需要重启 Pen。
+5. 「还原」把接管前的两个文件按字节写回。备份与状态在 `%USERPROFILE%\.pencil\.pendev-gateway\`，程序异常退出后也可以直接点还原。
+
+网关按原协议原样转发，上游必须接受同一种协议；它不做格式转换。接管期间如果关闭程序，Pen 的内置 agent 会连不上网关，先点「还原」即可回到原来的中转。
+
+每次转发 `pendev_spawn_agents` 时，代理会在网关运行时先拿一把全局锁，把 provider 指向网关并写入一条只属于本次 spawn 的会话令牌（`PDG-S…`），转发后等 Pen 的内置 agent 打出第一个请求（证明它已经读走配置）再放行下一个调用方。第二个调用方在这段时间排队，因此不会出现"别人把你的上游覆盖掉"的串台。
+
+调用方想让内置 agent 用**自己的**模型 API，在 MCP 请求头里带上：
+
+```
+X-Pendev-Upstream-Base-Url: https://api.anthropic.com/v1
+X-Pendev-Upstream-Key:      <调用方自己的密钥>
+X-Pendev-Upstream-Model:    claude-sonnet-4
+X-Pendev-Upstream-Api:      anthropic-messages
+```
+
+带齐前两个就以调用方为准，否则回落到页面上配置的默认上游。密钥只在内存里用于转发，不写入任何文件。
+
+侧栏四个页面在程序构造阶段一次性创建好，切换只改变可见性，没有首次点击的构造延迟；`--page-timing` 可以查看当前耗时（本机约 0.5 秒全部发生在窗口出现之前）。
 ## 存储与恢复
 
 已核对 Windows 版 Pen 2.0 的桌面程序实现。它读取 `%USERPROFILE%\.pencil\session-desktop.json`，并兼容同目录的旧版 `license-token.json`。切换时按配置移动会话文件。点击记录会在当前 Windows 用户的私有本地存档中保存一份会话，供下次恢复。画布标签和 MCP 配置继续使用原路径。原控制台的本机 stdio 桥在 Pen 重启后连接当前桌面实例。
@@ -49,7 +78,7 @@ MCP 代理日志按日期保存在 `%LOCALAPPDATA%\PenAccountSwitcher\logs\mcp-p
 
 ## 编译与自测
 
-在项目目录执行 `dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist`。`dist` 仅保留当前构建，生成新构建前先清理旧内容。验证发布版时运行 `PenAccountSwitcher.exe --self-test <报告绝对路径>`。报告应使用新的文件名。自测在临时目录使用模拟账号，覆盖切换、恢复、文件冲突和窗口按钮。真实账号首次登录由使用者在 Pen 客户端完成。
+发布构建统一走 `packaging\build-release.ps1`：不带参数时版本取自 `PenAccountSwitcher.csproj` 的 `<Version>`，所以发版前先把 `<Version>` 改成与 GitHub release 一致的版本号，再执行 `pwsh packaging\build-release.ps1`，产物落在 `dist`（`portable/PenAccountSwitcher.exe`、`*-setup.msi`、`SHA256SUMS.txt`）。`dist` 仅保留当前构建，生成新构建前先清理旧内容。验证发布版时运行 `PenAccountSwitcher.exe --self-test <报告绝对路径>`；模拟网关另有 `PenAccountSwitcher.exe --gateway-check <上游端口> <网关端口> <报告绝对路径>`，会起一个假上游验证模型名改写、密钥替换、令牌校验和接管/还原的字节级回滚；`PenAccountSwitcher.exe --page-timing <报告绝对路径>` 输出四个侧栏页面的构造耗时，用来确认切换不再有首次点击的构造延迟。报告应使用新的文件名。自测在临时目录使用模拟账号，覆盖切换、恢复、文件冲突和窗口按钮。真实账号首次登录由使用者在 Pen 客户端完成。
 
 账号列表和切换交互参考 [Kiro Account Manager](https://github.com/hj01857655/kiro-account-manager)。文件适配根据本机 Pen 程序独立实现。
 
