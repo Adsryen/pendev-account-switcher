@@ -29,11 +29,14 @@ internal sealed record AgentRoute(string Id, string Name);
 internal sealed class McpBridge : IAsyncDisposable
 {
     internal const string TargetToolName = "pendev_proxy_target";
+    internal const string SpawnAgentsToolName = "pendev_spawn_agents";
     internal const string AgentArgumentName = "pendev_agent_id";
     internal const string AgentNameArgument = "pendev_agent_name";
     internal const string AgentHeaderName = "X-Pen-Agent-Id";
     internal const string AgentNameHeader = "X-Pen-Agent-Name";
     internal const int MaxParallelAgents = 10;
+    internal const int MaxBuiltInAgents = 10;
+    private const string NativeSpawnAgentsToolName = "spawn_agents";
     private const string AgentRouteItemKey = "PenAccounts.McpAgentRoute";
     private readonly WebApplication app;
     private readonly CancellationTokenSource stopping = new();
@@ -156,7 +159,11 @@ internal sealed class McpBridge : IAsyncDisposable
                     tool.Description = (tool.Description?.TrimEnd() + Environment.NewLine + Environment.NewLine +
                         $"MCP 代理已锁定目标文件：{target}。代理会覆盖本次调用的 uri 参数。").TrimStart();
             }
-            result.Tools = result.Tools.Where(tool => tool.Name != TargetToolName).Select(AddAgentRouting).Append(TargetTool(target)).ToList();
+            var tools = result.Tools.Where(tool => tool.Name != TargetToolName && tool.Name != SpawnAgentsToolName)
+                .Select(tool => AddAgentRouting(DescribeNativeSpawnAgents(tool))).ToList();
+            if (result.Tools.Any(tool => tool.Name == NativeSpawnAgentsToolName)) tools.Add(SpawnAgentsTool(target));
+            tools.Add(TargetTool(target));
+            result.Tools = tools;
             return result;
         }, lifetime.Token).ConfigureAwait(false);
     }
@@ -166,6 +173,7 @@ internal sealed class McpBridge : IAsyncDisposable
         AgentRoute route = TakeAgentRoute(request, Header(AgentHeaderName), Header(AgentNameHeader), Header("Mcp-Session-Id"));
         if (httpContext.HttpContext != null) httpContext.HttpContext.Items[AgentRouteItemKey] = route;
         if (request.Name == TargetToolName) return ValueTask.FromResult(TargetResult(TargetUri, route));
+        request.Name = ForwardToolName(request.Name);
         return Forward(route, async (client, token) =>
         {
             string? target = TargetUri;
@@ -241,14 +249,27 @@ internal sealed class McpBridge : IAsyncDisposable
         {
             ["type"] = "string",
             ["maxLength"] = 64,
-            ["description"] = "Pencil 中显示的远端指针名称，例如订单导入。首次调用时设置，并在该 Agent 的后续调用中保持一致。"
+            ["description"] = $"外部 Agent 的路由与日志名称，例如订单导入。该名称会传给 Pen 的 --agent 参数；Pen 桌面端通常把外部连接显示为同一个远端客户端指针。多个可见指针使用 {SpawnAgentsToolName}。"
         };
         tool.InputSchema = JsonSerializer.SerializeToElement(schema);
         tool.Description = (tool.Description?.TrimEnd() + Environment.NewLine + Environment.NewLine +
             $"并行模式：最多 {MaxParallelAgents} 路。每个 Agent 在所有工具调用中持续传入稳定且不同的 {AgentArgumentName}，" +
-            $"并通过 {AgentNameArgument} 设置 Pencil 中显示的指针名称；同一标识的名称需保持一致。").TrimStart();
+            $"并通过 {AgentNameArgument} 设置路由与日志名称；同一标识的名称需保持一致。外部连接在 Pen 中通常合并显示为一个远端客户端指针；" +
+            $"需要多个可见指针时调用 {SpawnAgentsToolName}。").TrimStart();
         return tool;
     }
+
+    private static Tool DescribeNativeSpawnAgents(Tool tool)
+    {
+        if (tool.Name != NativeSpawnAgentsToolName) return tool;
+        tool.Description = (tool.Description?.TrimEnd() + Environment.NewLine + Environment.NewLine +
+            $"此工具调用 Pen 内置 designer agents，并在画布中显示多个独立指针。建议调用代理提供的 {SpawnAgentsToolName}，其参数说明更完整。" +
+            "内置 agents 使用 Pen 自身的模型、套餐额度和任务调度。").TrimStart();
+        return tool;
+    }
+
+    internal static string ForwardToolName(string name) =>
+        string.Equals(name, SpawnAgentsToolName, StringComparison.Ordinal) ? NativeSpawnAgentsToolName : name;
 
     internal static AgentRoute TakeAgentRoute(CallToolRequestParams request, string? headerAgentId = null, string? headerAgentName = null,
         string? sessionId = null)
@@ -282,7 +303,7 @@ internal sealed class McpBridge : IAsyncDisposable
     {
         value = value.Trim();
         if (value.Length is < 1 or > 64 || value.Any(char.IsControl))
-            throw new ArgumentException("Agent 指针名称需为 1–64 个可显示字符，且不能包含控制字符。");
+            throw new ArgumentException("Agent 路由名称需为 1–64 个可显示字符，且不能包含控制字符。");
         return value;
     }
 
@@ -310,17 +331,56 @@ internal sealed class McpBridge : IAsyncDisposable
         Title = "查看 Pen 目标文件",
         Description = targetUri == null
             ? $"开始编辑前调用此工具。当前代理跟随 Pen 桌面端的当前文档；随后调用 get_app_state 获取活动文档 URI，并把该 URI 用于后续工具。" +
-              $"并行任务最多 {MaxParallelAgents} 路，每路通过 {AgentArgumentName} 设置稳定连接标识，通过 {AgentNameArgument} 设置 Pencil 指针名称。"
+              $"外部 Agent 并行最多 {MaxParallelAgents} 路，每路通过 {AgentArgumentName} 设置稳定连接标识，通过 {AgentNameArgument} 设置路由名称。多个 Pen 可见指针使用 {SpawnAgentsToolName}。"
             : $"开始编辑前调用此工具。当前代理固定到 {targetUri}，所有包含 uri 参数的工具都会由代理锁定到该文件。" +
-              $"并行任务最多 {MaxParallelAgents} 路，每路通过 {AgentArgumentName} 设置稳定连接标识，通过 {AgentNameArgument} 设置 Pencil 指针名称。",
+              $"外部 Agent 并行最多 {MaxParallelAgents} 路，每路通过 {AgentArgumentName} 设置稳定连接标识，通过 {AgentNameArgument} 设置路由名称。多个 Pen 可见指针使用 {SpawnAgentsToolName}。",
         InputSchema = JsonSerializer.SerializeToElement(new
         {
             type = "object",
             properties = new Dictionary<string, object>
             {
                 [AgentArgumentName] = new { type = "string", maxLength = 64, description = "并行调用时使用稳定且不同的连接标识，例如 lane-1。" },
-                [AgentNameArgument] = new { type = "string", maxLength = 64, description = "Pencil 中显示的远端指针名称，例如订单导入；同一连接标识需保持名称一致。" }
+                [AgentNameArgument] = new { type = "string", maxLength = 64, description = "外部 Agent 的路由与日志名称，例如订单导入；同一连接标识需保持名称一致。" }
             },
+            additionalProperties = false
+        })
+    };
+
+    internal static Tool SpawnAgentsTool(string? targetUri) => new()
+    {
+        Name = SpawnAgentsToolName,
+        Title = "创建 Pen 内置多指针 Agent",
+        Description = $"需要在 Pen 画布中看到多个独立指针时调用。代理会转发到 Pen 原生 {NativeSpawnAgentsToolName}，一次创建最多 {MaxBuiltInAgents} 个 designer agents。" +
+            "每个 config 项描述一项独立设计任务，并通过 containerNodes 限定到互不重叠的容器。内置 agents 使用 Pen 自身的模型、套餐额度和任务调度。" +
+            (targetUri == null ? "传入当前活动 .pen 文件的 uri。" : $"代理已锁定目标文件 {targetUri}，传入的 uri 会被覆盖。"),
+        InputSchema = JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties = new Dictionary<string, object>
+            {
+                ["uri"] = new { type = "string", description = "目标 .pen 文件 URI。固定目标模式下由代理覆盖。" },
+                ["config"] = new
+                {
+                    type = "array",
+                    minItems = 1,
+                    maxItems = MaxBuiltInAgents,
+                    description = "Pen 内置 designer agent 任务列表。每项使用独立容器以形成清晰分工。",
+                    items = new
+                    {
+                        type = "object",
+                        properties = new Dictionary<string, object>
+                        {
+                            ["prompt"] = new { type = "string", minLength = 1, description = "该 designer agent 的完整设计任务。" },
+                            ["containerNodes"] = new { type = "array", minItems = 1, items = new { type = "string" }, description = "该 agent 独占的容器节点 ID 列表。" }
+                        },
+                        required = new[] { "prompt", "containerNodes" },
+                        additionalProperties = false
+                    }
+                },
+                [AgentArgumentName] = new { type = "string", maxLength = 64, description = "承载本次调用的外部代理连接标识。" },
+                [AgentNameArgument] = new { type = "string", maxLength = 64, description = "承载本次调用的外部代理路由与日志名称。" }
+            },
+            required = targetUri == null ? new[] { "uri", "config" } : new[] { "config" },
             additionalProperties = false
         })
     };
@@ -335,6 +395,11 @@ internal sealed class McpBridge : IAsyncDisposable
             agentId = route.Id,
             agentName = route.Name,
             maxParallelAgents = MaxParallelAgents,
+            concurrency = new
+            {
+                externalAgents = $"最多 {MaxParallelAgents} 路调用方模型连接；Pen 通常显示一个外部客户端指针。",
+                visiblePointers = $"调用 {SpawnAgentsToolName} 创建最多 {MaxBuiltInAgents} 个 Pen 内置 designer agents。"
+            },
             next = targetUri == null
                 ? "Call get_app_state, select the active document URI, then pass it to tools that require uri."
                 : "Use the returned URI. The proxy enforces it for every tool that accepts uri."
@@ -368,7 +433,7 @@ internal sealed class McpBridge : IAsyncDisposable
     internal static void EnsureAgentName(string agentId, string existingName, string requestedName)
     {
         if (!string.Equals(existingName, requestedName, StringComparison.Ordinal))
-            throw new InvalidOperationException($"Agent 标识 {agentId} 已绑定指针名称“{existingName}”，请继续使用该名称或更换 {AgentArgumentName}。");
+            throw new InvalidOperationException($"Agent 标识 {agentId} 已绑定路由名称“{existingName}”，请继续使用该名称或更换 {AgentArgumentName}。");
     }
 
     public async ValueTask DisposeAsync()

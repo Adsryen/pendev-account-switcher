@@ -462,6 +462,7 @@ internal static class Fixture
                 InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { uri = new { type = "string" } } })
             };
             var targetResult = McpBridge.TargetResult(targetUri);
+            var spawnAgentsTool = McpBridge.SpawnAgentsTool(targetUri);
             var targetRequest = new CallToolRequestParams
             {
                 Name = "execute",
@@ -488,6 +489,11 @@ internal static class Fixture
                 routedTool.Description!.Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal) &&
                 routedTool.Description.Contains(McpBridge.AgentNameArgument, StringComparison.Ordinal) &&
                 McpBridge.TargetTool(targetUri).InputSchema.GetProperty("properties").TryGetProperty(McpBridge.AgentNameArgument, out _) &&
+                spawnAgentsTool.Name == McpBridge.SpawnAgentsToolName &&
+                spawnAgentsTool.InputSchema.GetProperty("properties").TryGetProperty("config", out var spawnConfig) &&
+                spawnConfig.GetProperty("maxItems").GetInt32() == McpBridge.MaxBuiltInAgents &&
+                spawnAgentsTool.Description!.Contains("多个独立指针", StringComparison.Ordinal) &&
+                McpBridge.ForwardToolName(McpBridge.SpawnAgentsToolName) == "spawn_agents" &&
                 McpBridge.NormalizeAgentId("lane-10") == "lane-10" && McpBridge.NormalizeAgentName("订单导入") == "订单导入" &&
                 McpBridge.MaxParallelAgents == 10 &&
                 McpBridge.AgentArguments(["--app", "desktop"], "订单导入").SequenceEqual(["--app", "desktop", "--agent", "订单导入"]) &&
@@ -498,7 +504,8 @@ internal static class Fixture
                 McpPage.TargetGuide(targetFile).Contains(McpBridge.TargetToolName, StringComparison.Ordinal) &&
                 McpPage.TargetGuide(null).Contains("get_app_state", StringComparison.Ordinal) &&
                 McpPage.TargetGuide(null).Contains(McpBridge.AgentArgumentName, StringComparison.Ordinal) &&
-                McpPage.TargetGuide(null).Contains(McpBridge.AgentNameArgument, StringComparison.Ordinal),
+                McpPage.TargetGuide(null).Contains(McpBridge.AgentNameArgument, StringComparison.Ordinal) &&
+                McpPage.TargetGuide(null).Contains(McpBridge.SpawnAgentsToolName, StringComparison.Ordinal),
                 "proxy target discovery, agent routing and fixed URI guidance");
             Expect<ArgumentException>(() => McpBridge.NormalizeAgentId("lane/invalid"), "invalid proxy agent id");
             Expect<ArgumentException>(() => McpBridge.NormalizeAgentName("line\nbreak"), "invalid proxy agent name");
@@ -515,7 +522,7 @@ internal static class Fixture
                 "proxy log persistence and recent history");
             McpProxyLog.Clear(proxyLogDirectory);
             Check(!Directory.EnumerateFiles(proxyLogDirectory, "mcp-proxy-*.log").Any(), "proxy log clear");
-            logs.Add("PASS MCP proxy settings, stable token, target discovery and ten-lane caller-defined agent routing guidance");
+            logs.Add("PASS MCP proxy settings, stable token, target discovery, external agent routing and built-in multi-pointer guidance");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
             var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true, 7);
             RegistrationSettings.Save(registrationConfig, registrationFile);
