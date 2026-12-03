@@ -4,14 +4,14 @@ using System.Text.Json;
 
 namespace PenAccounts;
 
-internal sealed record RegistrationConfig(string ApiBase, string? Domain, string? AdminKey, string? SitePassword, bool RandomDomain = false)
+internal sealed record RegistrationConfig(string ApiBase, string? Domain, string? AdminKey, string? SitePassword, bool RandomDomain = false, bool Headless = true)
 {
-    internal static RegistrationConfig Empty => new("", null, null, null, false);
+    internal static RegistrationConfig Empty => new("", null, null, null, false, true);
 }
 
 internal static class RegistrationSettings
 {
-    private sealed record StoredConfig(int Version, string ApiBase, string? Domain, string? AdminKey, string? SitePassword, bool RandomDomain = false);
+    private sealed record StoredConfig(int Version, string ApiBase, string? Domain, string? AdminKey, string? SitePassword, bool RandomDomain = false, bool Headless = false);
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("PenAccountSwitcher.registration.v1");
     internal static string DefaultPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PenAccountSwitcher", "registration.json");
@@ -21,8 +21,9 @@ internal static class RegistrationSettings
         path ??= DefaultPath;
         if (!File.Exists(path)) return RegistrationConfig.Empty;
         var stored = JsonSerializer.Deserialize<StoredConfig>(File.ReadAllBytes(path));
-        if (stored is null || stored.Version is < 1 or > 2) throw new InvalidDataException("临时邮箱配置版本无效。");
-        return new RegistrationConfig(stored.ApiBase, stored.Domain, Unprotect(stored.AdminKey), Unprotect(stored.SitePassword), stored.RandomDomain);
+        if (stored is null || stored.Version is < 1 or > 3) throw new InvalidDataException("临时邮箱配置版本无效。");
+        return new RegistrationConfig(stored.ApiBase, stored.Domain, Unprotect(stored.AdminKey), Unprotect(stored.SitePassword), stored.RandomDomain,
+            stored.Version < 3 || stored.Headless);
     }
 
     internal static void Save(RegistrationConfig config, string? path = null)
@@ -30,7 +31,7 @@ internal static class RegistrationSettings
         path ??= DefaultPath;
         var normalized = Normalize(config);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var stored = new StoredConfig(2, normalized.ApiBase, normalized.Domain, Protect(normalized.AdminKey), Protect(normalized.SitePassword), normalized.RandomDomain);
+        var stored = new StoredConfig(3, normalized.ApiBase, normalized.Domain, Protect(normalized.AdminKey), Protect(normalized.SitePassword), normalized.RandomDomain, normalized.Headless);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -53,7 +54,7 @@ internal static class RegistrationSettings
             if (domain.Length is < 3 or > 253 || domain.Any(char.IsWhiteSpace) || !domain.Contains('.'))
                 throw new ArgumentException("邮箱域名格式无效。");
         }
-        return new(origin, domain, Clean(config.AdminKey), Clean(config.SitePassword), config.RandomDomain);
+        return new(origin, domain, Clean(config.AdminKey), Clean(config.SitePassword), config.RandomDomain, config.Headless);
     }
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

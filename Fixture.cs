@@ -96,6 +96,12 @@ internal static class Fixture
                 var configPreview = Descendants(page).OfType<ProductScrollTextBox>().Single(box => box.AccessibleName == "本机配置 JSON");
                 Check(!configPreview.WordWrap && Descendants(configPreview).OfType<SlimScrollBar>().Count() == 2 &&
                     Descendants(configPreview).OfType<SlimScrollBar>().Any(scroll => scroll.Horizontal), "MCP config preview scrolling");
+                string originalPreview = configPreview.Text;
+                configPreview.Text = string.Join(Environment.NewLine, Enumerable.Range(1, 30).Select(i => $"fixture line {i:00}"));
+                Application.DoEvents();
+                configPreview.ApplyWheelDelta(-SystemInformation.MouseWheelScrollDelta);
+                Check(configPreview.HasVerticalScrollBar && configPreview.VerticalScrollValue > 0, "product scroll text mouse wheel");
+                configPreview.Text = originalPreview;
                 Check(page.Visible && form.OwnedForms.Length == 0, "inline MCP page");
                 var bind = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "监听地址");
                 var clientAddress = Descendants(page).OfType<ProductComboBox>().Single(combo => combo.AccessibleName == "客户端连接地址");
@@ -120,6 +126,9 @@ internal static class Fixture
                 Check(bind.Text == "127.0.0.1", "default binding");
                 bind.SelectedIndex = 1;
                 Check(clientAddress.Items.Count >= 1 && clientAddress.Text.Contains(":17834/mcp"), "client IPv4 choices");
+                clientAddress.SelectionStart = 0; clientAddress.SelectionLength = clientAddress.Text.Length; clientAddress.CollapseSelection();
+                Check(clientAddress.SelectionLength == 0 && McpPage.ProxyInputAvailability(true) == (false, false, true),
+                    "client address selection and running proxy availability");
                 components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
                 Check(!page.Visible, "return to accounts");
                 nav.PerformClick();
@@ -161,6 +170,7 @@ internal static class Fixture
                 domainCombo.UpdateDropDownWidth();
                 Check(Descendants(registration).OfType<Button>().Any(b => b.Text == "开始注册"), "registration start control");
                 Check(Descendants(registration).OfType<CheckBox>().Any(c => c.AccessibleName == "随机邮箱后缀"), "random domain control");
+                Check(Descendants(registration).OfType<ProductToggle>().Single(c => c.AccessibleName == "无头 Chrome").Checked, "headless Chrome default");
                 Check(wideDomainWidth > narrowDomainWidth, $"adaptive domain field width {narrowDomainWidth}->{wideDomainWidth}");
                 Check(domainCombo.DropDownWidth >= domainCombo.Width, $"adaptive domain list width {domainCombo.DropDownWidth}/{domainCombo.Width}");
                 Check(Descendants(registration).OfType<ProductTextBox>().Count() >= 6, "registration text controls");
@@ -394,11 +404,11 @@ internal static class Fixture
                 !logSample.Display.Contains(stableToken), "proxy request log formatting");
             logs.Add("PASS MCP proxy settings, protected stable token, rotation source and startup toggle");
             var registrationFile = Path.Combine(temp.FullName, "registration.json");
-            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true);
+            var registrationConfig = new RegistrationConfig("https://mail.example.invalid/docs", "mail.example.invalid", "admin-fixture", "site-fixture", true, true);
             RegistrationSettings.Save(registrationConfig, registrationFile);
             var loadedRegistration = RegistrationSettings.Load(registrationFile);
             Check(loadedRegistration.ApiBase == "https://mail.example.invalid" && loadedRegistration.Domain == "mail.example.invalid" &&
-                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture" && loadedRegistration.RandomDomain,
+                loadedRegistration.AdminKey == "admin-fixture" && loadedRegistration.SitePassword == "site-fixture" && loadedRegistration.RandomDomain && loadedRegistration.Headless,
                 "registration config round trip");
             Check(!File.ReadAllText(registrationFile).Contains("admin-fixture") && !File.ReadAllText(registrationFile).Contains("site-fixture"), "registration secrets plaintext");
             logs.Add("PASS registration settings normalization and DPAPI secret storage");
@@ -457,9 +467,12 @@ internal static class Fixture
                 ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录 返回 pen.dev app，它会自动完成登录。", false) &&
                 !ChromeCdpClient.IsDeviceAuthorizationComplete("/login/device", "你已登录", true) &&
                 typeof(ChromeCdpClient).GetMethod("SubmitProfileAsync", BindingFlags.Instance | BindingFlags.NonPublic)?.ReturnType == typeof(Task<bool>) &&
+                ChromeCdpClient.LaunchArguments(new Uri("https://www.pen.dev/login/device"), "fixture-profile", true).Contains("--headless=new") &&
+                !ChromeCdpClient.LaunchArguments(new Uri("https://www.pen.dev/login/device"), "fixture-profile", false).Contains("--headless=new") &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileRequiredScript().Contains("getClientRects") && ChromeCdpClient.DeviceAuthorizationReadyScript().Contains("/login/device") &&
+                ChromeCdpClient.AccountCreatedScript().Contains("pen\\.dev") && ChromeCdpClient.AccountCreatedScript().Contains("欢迎") &&
                 ChromeCdpClient.ProfileFocusScript(false).Contains("InputEvent") && ChromeCdpClient.ProfileFocusScript(true).Contains("new-password") &&
                 ChromeCdpClient.ProfileFieldValueScript(false, "Pen User").Contains("Pen User") &&
                 ChromeCdpClient.ProfileSubmitScript("Pen User", "FixturePass2468").Contains("创建账号") &&

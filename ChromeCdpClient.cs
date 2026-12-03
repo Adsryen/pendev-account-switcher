@@ -34,22 +34,32 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         return null;
     }
 
-    internal async Task StartAsync(Uri page, CancellationToken cancellationToken)
+    internal async Task StartAsync(Uri page, bool headless, CancellationToken cancellationToken)
     {
         string chrome = FindChrome() ?? throw new FileNotFoundException("未找到 Google Chrome，请先安装 Chrome。");
         profile = Path.Combine(Path.GetTempPath(), "PenAccountSwitcher", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
-        start.ArgumentList.Add("--remote-debugging-port=0");
-        start.ArgumentList.Add("--user-data-dir=" + profile);
-        start.ArgumentList.Add("--no-first-run");
-        start.ArgumentList.Add("--no-default-browser-check");
-        start.ArgumentList.Add(page.AbsoluteUri);
+        foreach (string argument in LaunchArguments(page, profile, headless)) start.ArgumentList.Add(argument);
         process = Process.Start(start) ?? throw new IOException("Chrome 启动失败。");
         int port = await ReadPortAsync(cancellationToken);
         Uri endpoint = await FindPageSocketAsync(port, cancellationToken);
         await socket.ConnectAsync(endpoint, cancellationToken);
         await CommandAsync("Runtime.enable", null, cancellationToken);
+    }
+
+    internal static IReadOnlyList<string> LaunchArguments(Uri page, string profile, bool headless)
+    {
+        var arguments = new List<string> {
+            "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check"
+        };
+        if (headless)
+        {
+            arguments.Add("--headless=new");
+            arguments.Add("--window-size=1280,900");
+        }
+        arguments.Add(page.AbsoluteUri);
+        return arguments;
     }
 
     internal async Task WaitForEmailAsync(CancellationToken cancellationToken) =>
@@ -94,6 +104,7 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (await EvaluateBooleanAsync(DeviceAuthorizationReadyScript(), cancellationToken)) return VerificationCodeResult.Accepted;
+            if (await EvaluateBooleanAsync(AccountCreatedScript(), cancellationToken)) return VerificationCodeResult.Accepted;
             if (await EvaluateBooleanAsync(ProfileRequiredScript(), cancellationToken))
             {
                 profileSeen ??= DateTimeOffset.UtcNow;
@@ -147,14 +158,14 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     {
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
             if (!await FillProfileFieldAsync(false, displayName, cancellationToken)) return false;
-            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
             if (!await FillProfileFieldAsync(true, password, cancellationToken)) return false;
-            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
             if (!await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken))
             {
-                if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+                if (await AccountCreationCompletedAsync(cancellationToken)) return false;
                 throw new InvalidOperationException("Chrome 页面没有保留姓名或账号密码输入值。");
             }
             try
@@ -163,14 +174,14 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
             }
             catch (InvalidOperationException)
             {
-                if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+                if (await AccountCreationCompletedAsync(cancellationToken)) return false;
                 throw;
             }
             var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(18);
             var submittedAt = DateTimeOffset.UtcNow;
             while (DateTimeOffset.UtcNow < deadline)
             {
-                if (await DeviceAuthorizationReadyAsync(cancellationToken)) return true;
+                if (await AccountCreationCompletedAsync(cancellationToken)) return true;
                 if (!await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"],input[type=\"password\"]')", cancellationToken)) return true;
                 bool retained = await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken);
                 if (!retained && DateTimeOffset.UtcNow - submittedAt > TimeSpan.FromSeconds(2)) break;
@@ -183,22 +194,22 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
 
     private async Task<bool> FillProfileFieldAsync(bool password, string value, CancellationToken cancellationToken)
     {
-        if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+        if (await AccountCreationCompletedAsync(cancellationToken)) return false;
         try
         {
             await EvaluateAsync(ProfileFocusScript(password), cancellationToken, true);
         }
         catch (InvalidOperationException)
         {
-            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
             throw;
         }
-        if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+        if (await AccountCreationCompletedAsync(cancellationToken)) return false;
         using (await CommandAsync("Input.insertText", new { text = value }, cancellationToken)) { }
         await Task.Delay(180, cancellationToken);
         if (!await EvaluateBooleanAsync(ProfileFieldValueScript(password, value), cancellationToken))
         {
-            if (await DeviceAuthorizationReadyAsync(cancellationToken)) return false;
+            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
             throw new InvalidOperationException(password ? "Chrome 页面账号密码填充失败。" : "Chrome 页面姓名填充失败。");
         }
         return true;
@@ -206,6 +217,9 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
 
     private async Task<bool> DeviceAuthorizationReadyAsync(CancellationToken cancellationToken) =>
         await EvaluateBooleanAsync(DeviceAuthorizationReadyScript(), cancellationToken);
+
+    private async Task<bool> AccountCreationCompletedAsync(CancellationToken cancellationToken) =>
+        await DeviceAuthorizationReadyAsync(cancellationToken) || await EvaluateBooleanAsync(AccountCreatedScript(), cancellationToken);
 
     internal async Task<string> CompleteDeviceAuthorizationAsync(Uri verificationUri, CancellationToken cancellationToken)
     {
@@ -294,6 +308,11 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "if([...document.querySelectorAll('input')].some(visible))return false;const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
         "return controls.some(x=>/(authorize|approve|allow|confirm|connect|continue|授权|批准|允许|确认|连接|继续)/i.test((x.innerText||x.textContent||'').trim()))||" +
         "new RegExp(" + JsonSerializer.Serialize(DeviceCompletionPattern + "|" + DeviceSignedInPattern) + ",'i').test((document.body?.innerText||'').replace(/\\s+/g,' '));})()";
+
+    internal static string AccountCreatedScript() =>
+        "(()=>{if(!/(^|\\.)pen\\.dev$/i.test(location.hostname))return false;const path=location.pathname;" +
+        "if(path.startsWith('/login'))return false;const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
+        "return path!=='/'||/(欢迎|我的组织|welcome|my organizations|复制下载链接|copy download link|@pen-)/i.test(text);})()";
 
     internal static string ProfileFocusScript(bool password) =>
         "(()=>{const inputs=[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0&&!x.disabled&&!x.readOnly);" +

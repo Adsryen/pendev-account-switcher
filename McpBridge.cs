@@ -29,8 +29,8 @@ internal sealed class McpBridge : IAsyncDisposable
     private string token;
     internal string Token => Volatile.Read(ref token);
     internal int ListeningPort => new Uri(app.Urls.Single()).Port;
-    internal string Endpoint => published?.AbsoluteUri ?? (app.Urls.Single() + "/mcp");
-    private readonly Uri? published;
+    internal string Endpoint => Volatile.Read(ref published)?.AbsoluteUri ?? (app.Urls.Single() + "/mcp");
+    private Uri? published;
 
     private McpBridge(string command, IReadOnlyList<string> arguments, int port, string token, Uri? published, Action<McpProxyCall>? requestLog)
     {
@@ -57,14 +57,15 @@ internal sealed class McpBridge : IAsyncDisposable
             var timer = Stopwatch.StartNew();
             int statusCode = StatusCodes.Status200OK;
             var req = http.Request;
+            var advertised = Volatile.Read(ref published);
             try
             {
                 if (!string.Equals(req.Host.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(req.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(req.Host.Host, published?.Host, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(req.Host.Host, advertised?.Host, StringComparison.OrdinalIgnoreCase))
                 { http.Response.StatusCode = statusCode = StatusCodes.Status403Forbidden; return; }
                 if (req.Headers.TryGetValue("Origin", out var origin) && !string.Equals(origin, "http://" + req.Host, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(origin, published?.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(origin, advertised?.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
                 { http.Response.StatusCode = statusCode = StatusCodes.Status403Forbidden; return; }
                 var auth = req.Headers.Authorization.ToString();
                 if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(auth), Encoding.ASCII.GetBytes("Bearer " + Token)))
@@ -94,6 +95,13 @@ internal sealed class McpBridge : IAsyncDisposable
     {
         if (!IsValidToken(value)) throw new ArgumentException("MCP 代理令牌格式无效。", nameof(value));
         Volatile.Write(ref token, value.ToUpperInvariant());
+    }
+
+    internal void UpdatePublished(Uri value)
+    {
+        if (value.HostNameType != UriHostNameType.IPv4 || value.IsLoopback || value.Host == "0.0.0.0")
+            throw new ArgumentException("MCP 代理客户端地址需要使用可达的 IPv4。", nameof(value));
+        Volatile.Write(ref published, value);
     }
 
     internal static async Task<McpBridge> Start(string command, IReadOnlyList<string> args, int port, string token, Uri? published = null,

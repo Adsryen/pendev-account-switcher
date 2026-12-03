@@ -79,6 +79,8 @@ internal sealed class McpPage : WorkspacePage
         port.ValueChanged += (_, _) => ResetAddress();
         address.DropDown += (_, _) => SetAddressChoices(address.Text, false);
         address.TextChanged += (_, _) => SaveSettings();
+        address.SelectionChangeCommitted += (_, _) => ApplyPublishedAddress();
+        address.Validated += (_, _) => ApplyPublishedAddress();
         autoStart.CheckedChanged += (_, _) => SaveSettings();
         toggle.Click += (_, _) => { if (change.IsCompleted) change = Change(); };
         remote.Click += (_, _) => {
@@ -137,6 +139,7 @@ internal sealed class McpPage : WorkspacePage
             address.Items.Clear();
             address.Items.AddRange(candidates.Cast<object>().ToArray());
             address.Text = selected;
+            address.CollapseSelection();
             address.UpdateDropDownWidth();
         }
         finally { updatingAddress = false; }
@@ -195,6 +198,19 @@ internal sealed class McpPage : WorkspacePage
         status.Text = rotating
             ? service == null ? "代理令牌已轮转，下次启动代理时生效。" : "代理令牌已轮转，旧令牌已失效。"
             : "代理令牌已生成并保存。";
+    }
+
+    private void ApplyPublishedAddress()
+    {
+        address.CollapseSelection();
+        if (service == null || listen.SelectedIndex != 1 || updatingAddress) return;
+        try
+        {
+            service.UpdatePublished(ClientEndpoint(address.Text));
+            SaveSettings();
+            status.Text = $"正在监听 {listen.Text}:{port.Value}　·　{service.Endpoint}";
+        }
+        catch (ArgumentException e) { status.Text = e.Message; }
     }
 
     private void UpdateTokenControls()
@@ -262,6 +278,7 @@ internal sealed class McpPage : WorkspacePage
     internal static string ProxyConfig(string endpoint, string token) => JsonSerializer.Serialize(new {
         name = "pencil", transport = "streamable-http", url = endpoint, headers = new { Authorization = "Bearer " + token }
     }, new JsonSerializerOptions { WriteIndented = true });
+    internal static (bool Listen, bool Port, bool Address) ProxyInputAvailability(bool running) => (!running, !running, true);
     private void Copy(string text, Label feedback, string message)
     {
         try { copy(text); feedback.Text = message; }
@@ -288,7 +305,10 @@ internal sealed class McpPage : WorkspacePage
         catch (Exception e) { status.Text = e.GetBaseException().Message; }
         finally
         {
-            listen.Enabled = port.Enabled = address.Enabled = service == null;
+            var availability = ProxyInputAvailability(service != null);
+            listen.Enabled = availability.Listen;
+            port.Enabled = availability.Port;
+            address.Enabled = availability.Address;
             toggle.Enabled = true;
             UpdateTokenControls();
             toggle.Text = service == null ? "启动代理" : "停止代理";

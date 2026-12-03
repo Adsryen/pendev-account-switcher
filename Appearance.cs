@@ -14,11 +14,14 @@ internal static class Appearance
     private static readonly (Color Light, Color Dark)[] Fills = [
         (Look.Code, Color.FromArgb(30,29,38)), (Look.Canvas, Color.FromArgb(25,24,31)), (Color.White, Color.FromArgb(38,36,46)),
         (Look.Deep, Color.FromArgb(19,18,25)), (Look.Edge, Color.FromArgb(79,76,92)),
-        (Look.Lilac, Color.FromArgb(66,51,87)), (Color.FromArgb(239,237,244), Color.FromArgb(65,62,75)),
+        (Look.Lilac, Color.FromArgb(66,51,87)), (Look.Rail, Color.FromArgb(28,25,38)),
+        (Look.RailSelected, Color.FromArgb(69,60,91)), (Look.RailLine, Color.FromArgb(65,60,79)),
+        (Color.FromArgb(239,237,244), Color.FromArgb(65,62,75)),
         (Color.FromArgb(229,245,237), Color.FromArgb(35,66,52)), (Look.Purple, Color.FromArgb(110,79,181)) ];
     private static readonly (Color Light, Color Dark)[] Inks = [
         (Look.Ink, Color.FromArgb(240,237,247)), (Look.Muted, Color.FromArgb(191,187,204)),
         (Look.Purple, Color.FromArgb(204,175,255)), (Look.Green, Color.FromArgb(130,221,167)),
+        (Look.RailInk, Color.FromArgb(240,237,247)), (Look.RailMuted, Color.FromArgb(191,187,204)),
         (Color.Firebrick, Color.FromArgb(255,157,154)), (Color.FromArgb(30,104,69), Color.FromArgb(140,227,177)) ];
     private static Color Map(Color value, (Color Light, Color Dark)[] pairs)
     {

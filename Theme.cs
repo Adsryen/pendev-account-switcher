@@ -9,7 +9,9 @@ internal static class Look
     internal static readonly Color Ink = Color.FromArgb(34, 30, 44), Muted = Color.FromArgb(96, 92, 108),
         Code = Color.FromArgb(244, 242, 249), Canvas = Color.FromArgb(248, 247, 251), Edge = Color.FromArgb(222, 219, 230),
         Purple = Color.FromArgb(100, 72, 184), Deep = Color.FromArgb(38, 34, 51),
-        Lilac = Color.FromArgb(239, 234, 251), Green = Color.FromArgb(24, 113, 85);
+        Lilac = Color.FromArgb(239, 234, 251), Green = Color.FromArgb(24, 113, 85),
+        Rail = Color.FromArgb(237, 231, 248), RailSelected = Color.FromArgb(218, 207, 241),
+        RailInk = Color.FromArgb(55, 43, 86), RailMuted = Color.FromArgb(105, 93, 132), RailLine = Color.FromArgb(205, 194, 226);
     internal static Font Font(float size, bool bold = false) => new("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular);
     internal static int U(this Control c, int n) => (int)Math.Round(n * c.DeviceDpi / 96f);
     internal static Rectangle R(this Control c, int x, int y, int w, int h) => new(c.U(x), c.U(y), c.U(w), c.U(h));
@@ -95,11 +97,11 @@ internal sealed class ActionButton : Button
         var fill = Enabled && over ? (Appearance.Dark || AlignLeft ? ControlPaint.Light(normal, .12f) : ControlPaint.Dark(normal, .055f)) : normal;
         var ink = Enabled ? Ink : Color.FromArgb(142, 138, 153);
         Look.Surface(g, r, this.U(8), fill, Stroke);
-        if (SelectedTab) Look.Surface(g, this.R(2, (this.LogicalHeight() - 17) / 2, 3, 17), this.U(2), Color.FromArgb(191, 167, 255));
+        if (SelectedTab) Look.Surface(g, this.R(2, (this.LogicalHeight() - 17) / 2, 3, 17), this.U(2), Look.Purple);
         int icon = glyph.Length == 0 ? 0 : this.U(AlignLeft ? 19 : 16), gap = icon > 0 && Text.Length > 0 ? this.U(7) : 0;
         int tw = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         int left = AlignLeft ? this.U(13) : Math.Max(this.U(3), (Width - icon - gap - tw) / 2);
-        if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), SelectedTab ? Color.FromArgb(215, 197, 255) : ink);
+        if (icon > 0) Look.Glyph(g, glyph, new Rectangle(left, (Height - icon) / 2, icon, icon), SelectedTab ? Look.Purple : ink);
         Look.Text(g, Text, Font, ink, new(left + icon + gap, 0, Math.Max(1, Width - left - icon - gap - this.U(3)), Height));
         if (Focused && ShowFocusCues) { var f = r; f.Inflate(-this.U(3), -this.U(3)); ControlPaint.DrawFocusRectangle(g, f, ink, fill); }
     }
@@ -230,6 +232,10 @@ internal sealed class ProductScrollTextBox : RoundedPanel
         editor.VScroll += (_, _) => SyncScrollBars();
         editor.HScroll += (_, _) => SyncScrollBars();
         editor.SelectionChanged += (_, _) => SyncScrollBars();
+        editor.MouseWheel += HandleMouseWheel;
+        vertical.MouseWheel += HandleMouseWheel;
+        horizontal.MouseWheel += HandleMouseWheel;
+        MouseWheel += HandleMouseWheel;
         Controls.Add(editor);
         Controls.Add(vertical);
         Controls.Add(horizontal);
@@ -249,6 +255,7 @@ internal sealed class ProductScrollTextBox : RoundedPanel
     internal bool WordWrap => editor.WordWrap;
     internal bool HasVerticalScrollBar => vertical.Visible;
     internal bool HasHorizontalScrollBar => horizontal.Visible;
+    internal int VerticalScrollValue => vertical.Value;
     internal void Clear() { content = ""; editor.Clear(); }
     internal void AppendText(string value) { content += value; editor.AppendText(value); }
     internal void ScrollToEnd()
@@ -256,6 +263,26 @@ internal sealed class ProductScrollTextBox : RoundedPanel
         editor.SelectionStart = editor.TextLength;
         editor.ScrollToCaret();
         SyncScrollBars();
+    }
+
+    internal void ApplyWheelDelta(int delta, bool horizontalOnly = false)
+    {
+        if (delta == 0) return;
+        bool useHorizontal = horizontalOnly || !vertical.Visible && horizontal.Visible;
+        var target = useHorizontal ? horizontal : vertical;
+        if (!target.Visible) return;
+        int notches = Math.Max(1, Math.Abs(delta) / Math.Max(1, SystemInformation.MouseWheelScrollDelta));
+        int lines = SystemInformation.MouseWheelScrollLines;
+        int step = lines < 0
+            ? (useHorizontal ? editor.ClientSize.Width : editor.ClientSize.Height)
+            : Math.Max(editor.Font.Height, 1) * Math.Max(lines, 1);
+        target.ScrollBy(-Math.Sign(delta) * step * notches);
+    }
+
+    private void HandleMouseWheel(object? sender, MouseEventArgs e)
+    {
+        ApplyWheelDelta(e.Delta, (ModifierKeys & Keys.Shift) == Keys.Shift);
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
     }
 
     protected override void OnFontChanged(EventArgs e)
@@ -379,6 +406,8 @@ internal sealed class InputFrame : RoundedPanel
 
 internal sealed class ProductComboBox : ComboBox
 {
+    private const int EmSetSel = 0x00B1;
+    private const int EmHideSelection = 0x043F;
     private const int WmPaint = 0x000F;
     private const int WmNcPaint = 0x0085;
     private const int WmCtlColorEdit = 0x0133;
@@ -419,6 +448,7 @@ internal sealed class ProductComboBox : ComboBox
         }
         BackColor = Appearance.Fill(Color.White);
         ForeColor = Appearance.Ink(Look.Ink);
+        if (DropDownStyle != ComboBoxStyle.DropDownList) BeginInvoke(CollapseSelection);
         Invalidate();
     }
 
@@ -439,9 +469,9 @@ internal sealed class ProductComboBox : ComboBox
         Invalidate();
     }
 
-    protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); Invalidate(); }
-    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); CollapseSelection(); Invalidate(); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); ShowSelection(); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); CollapseSelection(); Invalidate(); }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -449,6 +479,26 @@ internal sealed class ProductComboBox : ComboBox
         if (arrowHot != next) { arrowHot = next; Invalidate(); }
     }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); arrowHot = false; Invalidate(); }
+
+    internal void CollapseSelection()
+    {
+        if (DropDownStyle == ComboBoxStyle.DropDownList) return;
+        SelectionStart = Text.Length;
+        SelectionLength = 0;
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
+        if (IsHandleCreated && GetComboBoxInfo(Handle, ref info) && info.EditHandle != IntPtr.Zero)
+        {
+            SendMessage(info.EditHandle, EmSetSel, (IntPtr)Text.Length, (IntPtr)Text.Length);
+            SendMessage(info.EditHandle, EmHideSelection, (IntPtr)1, IntPtr.Zero);
+        }
+    }
+
+    private void ShowSelection()
+    {
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf<ComboBoxInfo>() };
+        if (IsHandleCreated && GetComboBoxInfo(Handle, ref info) && info.EditHandle != IntPtr.Zero)
+            SendMessage(info.EditHandle, EmHideSelection, IntPtr.Zero, IntPtr.Zero);
+    }
 
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
@@ -536,6 +586,7 @@ internal sealed class ProductComboBox : ComboBox
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr value);
     [DllImport("gdi32.dll")] private static extern int SetBkColor(IntPtr hdc, int colorRef);
     [DllImport("gdi32.dll")] private static extern int SetTextColor(IntPtr hdc, int colorRef);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
 }
 

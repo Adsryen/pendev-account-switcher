@@ -29,7 +29,7 @@ internal sealed class ThemeTile : RadioButton
             using var half = new SolidBrush(Color.FromArgb(51, 47, 65));
             g.FillRectangle(half, preview.X + preview.Width / 2, preview.Y, preview.Width / 2 + 1, preview.Height);
         }
-        using var rail = new SolidBrush(dark ? Color.FromArgb(34, 31, 46) : Color.FromArgb(180, 169, 202));
+        using var rail = new SolidBrush(dark ? Color.FromArgb(28, 25, 38) : Look.Rail);
         g.FillRectangle(rail, preview.X, preview.Y, this.U(16), preview.Height);
         using var line = new SolidBrush(dark ? Color.FromArgb(172, 158, 200) : Color.FromArgb(153, 137, 179));
         g.FillRectangle(line, preview.X + this.U(22), preview.Y + this.U(9), this.U(29), this.U(3));

@@ -11,10 +11,10 @@ internal sealed class SwitcherForm : Form
     private readonly Panel rail = new RoundedPanel(), main = new RoundedPanel(), cards = new RoundedPanel() { AccessibleName = "账号卡片" };
     private readonly Label title = LabelOf(24, true), subtitle = LabelOf(9), section = LabelOf(11, true), feedback = LabelOf(9),
         status = LabelOf(9), brand = LabelOf(13, true), railTitle = LabelOf(8), current = LabelOf(11, true), currentCaption = LabelOf(8);
-    private readonly ActionButton settings = new("设置与关于", "sliders") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton settings = new("设置与关于", "sliders") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
     private readonly RoundedPanel bar = new();
-    private readonly ActionButton mcp = new("MCP", "plug") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
-    private readonly ActionButton registration = new("自动注册", "register") { Fill = Look.Deep, Ink = Color.White, AlignLeft = true, Stroke = null };
+    private readonly ActionButton mcp = new("MCP", "plug") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
+    private readonly ActionButton registration = new("自动注册", "register") { Fill = Look.Rail, Ink = Look.RailInk, AlignLeft = true, Stroke = null };
     private McpPage? mcpPage;
     private SettingsPage? settingsPage;
     private RegistrationPage? registrationPage;
@@ -58,12 +58,12 @@ internal sealed class SwitcherForm : Form
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
         WindowPlacementStore.Restore(this, this.windowPlacementFile);
-        rail.BackColor = Look.Deep; main.BackColor = Look.Canvas; cards.BackColor = Look.Canvas; bar.BackColor = Look.Canvas;
-        brand.Text = "Pen / 账号库"; brand.ForeColor = Color.White;
-        railTitle.Text = "工作区"; railTitle.ForeColor = Color.FromArgb(186, 179, 201);
-        currentCaption.Text = "当前配置"; currentCaption.ForeColor = railTitle.ForeColor; current.ForeColor = Color.White;
+        rail.BackColor = Look.Rail; main.BackColor = Look.Canvas; cards.BackColor = Look.Canvas; bar.BackColor = Look.Canvas;
+        brand.Text = "Pen / 账号库"; brand.ForeColor = Look.RailInk;
+        railTitle.Text = "工作区"; railTitle.ForeColor = Look.RailMuted;
+        currentCaption.Text = "当前配置"; currentCaption.ForeColor = railTitle.ForeColor; current.ForeColor = Look.RailInk;
         foreach (var button in new[] { all, back }) { button.AlignLeft = true; button.Stroke = null; }
-        back.Fill = Look.Deep; back.Ink = Color.White;
+        back.Fill = Look.Rail; back.Ink = Look.RailInk;
         record.Fill = Look.Purple; record.Stroke = null; record.Ink = Color.White;
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
@@ -124,8 +124,8 @@ internal sealed class SwitcherForm : Form
         foreach (var (button, selected) in new[] { (mcp, view == View.Mcp), (registration, view == View.Registration), (settings, view == View.Settings), (all, view == View.Accounts) })
         {
             button.SelectedTab = selected;
-            button.Fill = selected ? Color.FromArgb(69, 60, 91) : Look.Deep;
-            button.Ink = selected ? Color.White : Color.FromArgb(206, 201, 217);
+            button.Fill = selected ? Look.RailSelected : Look.Rail;
+            button.Ink = selected ? Look.Purple : Look.RailInk;
             button.Invalidate();
         }
     }
@@ -134,7 +134,7 @@ internal sealed class SwitcherForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Look.Surface(g, rail.R(19, 27, 34, 34), rail.U(9), Look.Purple);
         Look.Glyph(g, "pen", rail.R(26, 34, 20, 20), Color.White);
-        using var line = new Pen(Color.FromArgb(65, 60, 79));
+        using var line = new Pen(Appearance.Fill(Look.RailLine));
         g.DrawLine(line, rail.U(18), rail.Height - rail.U(135), rail.Width - rail.U(18), rail.Height - rail.U(135));
     }
     private void Arrange()

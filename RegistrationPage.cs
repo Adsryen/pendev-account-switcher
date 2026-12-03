@@ -14,9 +14,10 @@ internal sealed class RegistrationPage : WorkspacePage
     private readonly ProductComboBox domains = new() { DropDownStyle = ComboBoxStyle.DropDown, Dock = DockStyle.Top, AccessibleName = "邮箱域名" };
     private readonly CheckBox randomDomain = new() {
         AutoSize = true, Text = "每次注册随机使用一个邮箱后缀", AccessibleName = "随机邮箱后缀", Margin = new Padding(0, 2, 0, 0) };
+    private readonly ProductToggle headless = new() { Text = "无头运行 Chrome（后台自动完成注册）", AccessibleName = "无头 Chrome", Margin = new Padding(0, 2, 0, 0), Checked = true };
     private readonly Label mailHint = Caption("填写兼容 cloudflare_temp_email 的部署地址，密钥会由 Windows 当前用户加密保存。"),
         stage = Caption("尚未开始", 10, true), result = Caption("完成后将会话和登录密码加入账号库；Pen 已关闭时会直接成为当前会话。"),
-        chromeHint = Caption("使用本机 Chrome 与独立临时配置。浏览器窗口保持可见，可随时接管页面。"),
+        chromeHint = Caption("使用本机 Chrome 与独立临时配置。"),
         emailLabel = Caption("当前邮箱", 8.5f, true);
     private readonly ActionButton refresh = Action("检测域名", "refresh", 108), save = Action("保存配置", "save", 108),
         start = Action("开始注册", "register", 116, true), cancel = Action("取消", "close", 86),
@@ -42,7 +43,7 @@ internal sealed class RegistrationPage : WorkspacePage
         Append(mail, Row(refresh, save), 4);
 
         var browser = Section("Chrome 注册", "register", "单次");
-        Append(browser, chromeHint, 8); Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, Frame(currentEmail), 8);
+        Append(browser, chromeHint, 6); Append(browser, headless, 8); Append(browser, emailLabel, 3); currentEmail.ReadOnly = true; Append(browser, Frame(currentEmail), 8);
         var account = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
         account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45)); account.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
         var namePanel = Labeled("显示名称", displayName); var passwordPanel = Labeled("账号密码", accountPassword);
@@ -60,6 +61,7 @@ internal sealed class RegistrationPage : WorkspacePage
         generatePassword.Click += (_, _) => accountPassword.Text = GeneratePassword();
         copyPassword.Click += (_, _) => { Clipboard.SetText(accountPassword.Text); stage.Text = "账号密码已复制"; };
         showPassword.Click += (_, _) => { accountPassword.UseSystemPasswordChar = !accountPassword.UseSystemPasswordChar; showPassword.Text = accountPassword.UseSystemPasswordChar ? "显示" : "隐藏"; };
+        headless.CheckedChanged += (_, _) => UpdateChromeHint();
         accountPassword.MaxLength = 256;
         displayName.Text = GenerateDisplayName(); accountPassword.Text = GeneratePassword();
         LoadSettings(); FinishLayout();
@@ -79,11 +81,17 @@ internal sealed class RegistrationPage : WorkspacePage
             apiBase.Text = config.ApiBase; adminKey.Text = config.AdminKey ?? ""; sitePassword.Text = config.SitePassword ?? "";
             if (config.Domain != null) { domains.Items.Add(config.Domain); domains.Text = config.Domain; }
             randomDomain.Checked = config.RandomDomain;
+            headless.Checked = config.Headless;
+            UpdateChromeHint();
         }
         catch (Exception e) { AppendLog("配置读取失败：" + e.Message); }
     }
 
-    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text, randomDomain.Checked);
+    private RegistrationConfig CurrentConfig() => new(apiBase.Text, domains.Text, adminKey.Text, sitePassword.Text, randomDomain.Checked, headless.Checked);
+
+    private void UpdateChromeHint() => chromeHint.Text = headless.Checked
+        ? "Chrome 将在后台无头运行，注册过程由程序自动完成。"
+        : "Chrome 窗口保持可见，可随时接管注册页面。";
     private RegistrationConfig SaveSettings(bool showStatus)
     {
         var config = RegistrationSettings.Normalize(CurrentConfig());
@@ -143,9 +151,9 @@ internal sealed class RegistrationPage : WorkspacePage
             var auth = new PenDeviceAuth(penHttp);
             SetStage("正在申请 Pen 设备登录码");
             var device = await auth.StartAsync(cancellation.Token);
-            AppendLog("设备码已创建，正在打开 Chrome。");
+            AppendLog(config.Headless ? "设备码已创建，正在后台启动 Chrome。" : "设备码已创建，正在打开 Chrome。");
             chrome = new ChromeCdpClient();
-            await chrome.StartAsync(device.VerificationUri, cancellation.Token);
+            await chrome.StartAsync(device.VerificationUri, config.Headless, cancellation.Token);
             await chrome.WaitForEmailAsync(cancellation.Token);
             var knownMessages = (await mail.GetMessagesAsync(mailbox, cancellation.Token))
                 .Select(TempMailClient.MessageKey).ToHashSet(StringComparer.Ordinal);
@@ -218,7 +226,7 @@ internal sealed class RegistrationPage : WorkspacePage
     {
         refresh.Enabled = !value; save.Enabled = !value; start.Enabled = !value; cancel.Enabled = value && registration;
         apiBase.Enabled = !value; adminKey.Enabled = !value; sitePassword.Enabled = !value; domains.Enabled = !value; randomDomain.Enabled = !value;
-        displayName.Enabled = !value; accountPassword.Enabled = !value; generatePassword.Enabled = !value;
+        displayName.Enabled = !value; accountPassword.Enabled = !value; generatePassword.Enabled = !value; headless.Enabled = !value;
         copyPassword.Enabled = accountPassword.TextLength > 0; showPassword.Enabled = accountPassword.TextLength > 0;
     }
 
