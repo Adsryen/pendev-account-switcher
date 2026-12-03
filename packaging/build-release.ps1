@@ -1,9 +1,24 @@
-[CmdletBinding()]
-param([Parameter(Mandatory)][string]$Tag, [string]$OutputDirectory, [switch]$CreatePortableZip)
+﻿[CmdletBinding()]
+param([string]$Tag, [string]$OutputDirectory, [switch]$CreatePortableZip)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+if (!$Tag) {
+    # 版本跟发布走：默认取 csproj 的 <Version>，发布前把它改成 GitHub release 的版本号。
+    $project = Join-Path $root 'PenAccountSwitcher.csproj'
+    $match = Select-String -LiteralPath $project -Pattern '<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>'
+    if (!$match) { throw "Cannot read <Version> from $project; pass -Tag." }
+    $Tag = 'v' + $match.Matches[0].Groups[1].Value
+}
 if ($Tag -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw "Expected a stable version tag such as v0.0.1, got $Tag" }
 $version = $Tag.TrimStart('v')
+
+# 轮换号：每次构建自增，写进 InformationalVersion，形如 0.0.4-r9。
+$revisionFile = Join-Path $PSScriptRoot 'revision.txt'
+$revision = 0
+if (Test-Path $revisionFile) { $revision = [int]((Get-Content -LiteralPath $revisionFile -Raw).Trim()) }
+$revision++
+Set-Content -LiteralPath $revisionFile -Value $revision -Encoding ascii
+$informational = "$version-r$revision"
 $parsed = [version]$version
 if ($parsed.Major -gt 255 -or $parsed.Minor -gt 255 -or $parsed.Build -gt 65535) { throw 'Version exceeds Windows Installer limits.' }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
@@ -31,18 +46,20 @@ foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($destination)) {
 }
 $work = [IO.Directory]::CreateTempSubdirectory('pen-package-').FullName
 $publish = Join-Path $work 'app'
-$stem = "PenAccountSwitcher-$version-win-x64"
+$stem = "PenAccountSwitcher-$version-r$revision-win-x64"
 function Confirm-Exit([string]$step) { if ($LASTEXITCODE -ne 0) { throw "$step exited with $LASTEXITCODE" } }
 Push-Location $root
 try {
     dotnet tool restore
     Confirm-Exit 'WiX restore'
-    dotnet publish PenAccountSwitcher.csproj -c Release -r win-x64 --self-contained true -o $publish "-p:Version=$version" -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false
+    dotnet publish PenAccountSwitcher.csproj -c Release -r win-x64 --self-contained true -o $publish "-p:Version=$version" -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false "-p:InformationalVersion=$informational" -p:IncludeSourceRevisionInInformationalVersion=false
     Confirm-Exit 'Publish'
     $exe = Join-Path $publish 'PenAccountSwitcher.exe'
     if ((Get-ChildItem -LiteralPath $publish -File -Recurse).Count -ne 1 -or !(Test-Path -LiteralPath $exe)) { throw 'Portable output must contain one self-contained executable.' }
     $installedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion
     if ([version]$installedVersion -ne [version]"$version.0") { throw "Unexpected file version $installedVersion" }
+    $productVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
+    if ($productVersion -ne $informational) { throw "Unexpected product version $productVersion" }
     $report = Join-Path $work 'self-test.txt'
     $process = Start-Process -FilePath $exe -ArgumentList "--self-test `"$report`"" -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Tail 1) -ne 'RESULT PASS') { throw "Release self-test failed. See $report" }

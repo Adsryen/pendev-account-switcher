@@ -28,7 +28,7 @@ internal sealed class SettingsPage : WorkspacePage
             };
         }
         Append(appearance, themes);
-        var updates = Section("版本更新", "download", $"v{Updates.Current}");
+        var updates = Section("版本更新", "download", BuildInfo.Text);
         status.Text = "通过 GitHub Releases 检查稳定版本。";
         Append(updates, status, 8);
         portable.Visible = installer.Visible = false;
