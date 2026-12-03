@@ -222,7 +222,44 @@ internal sealed class McpBridge : IAsyncDisposable
             }
             return await client.CallToolAsync(request, token).ConfigureAwait(false);
         };
-        return request.Name == NativeSpawnAgentsToolName ? ForwardCoordinator(action, ct) : Forward(route, action, ct);
+        return request.Name == NativeSpawnAgentsToolName ? SpawnAlongGateway(action, ct) : Forward(route, action, ct);
+    }
+
+    private const string UpstreamBaseHeader = "X-Pendev-Upstream-Base-Url";
+    private const string UpstreamKeyHeader = "X-Pendev-Upstream-Key";
+    private const string UpstreamModelHeader = "X-Pendev-Upstream-Model";
+    private const string UpstreamApiHeader = "X-Pendev-Upstream-Api";
+
+    /// <summary>
+    /// spawn 转发：网关在跑时先取全局锁，把 Pen 的 provider 指向网关并写入本次会话令牌，
+    /// 等 Pen 的内置 agent 真正读到配置（首个请求打到网关）后才放行下一个调用方。
+    /// </summary>
+    private async ValueTask<CallToolResult> SpawnAlongGateway(Func<McpClient, CancellationToken, ValueTask<CallToolResult>> action, CancellationToken ct)
+    {
+        var gateway = GatewayRuntime.Current;
+        if (gateway is not { Running: true }) return await ForwardCoordinator(action, ct).ConfigureAwait(false);
+        await using var lease = await gateway.BeginSpawnAsync(CallerUpstream(gateway.Current), ct).ConfigureAwait(false);
+        var result = await ForwardCoordinator(action, ct).ConfigureAwait(false);
+        await lease.WaitForPenAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>调用方在 MCP 请求头里自带模型 API 时优先使用它，否则回落到页面配置的默认上游。</summary>
+    private GatewayConfig? CallerUpstream(GatewayConfig fallback)
+    {
+        string? baseUrl = Header(UpstreamBaseHeader)?.Trim().TrimEnd('/');
+        string? key = Header(UpstreamKeyHeader)?.Trim();
+        if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(key)) return null;
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return null;
+        string? model = Header(UpstreamModelHeader)?.Trim();
+        string? api = Header(UpstreamApiHeader)?.Trim();
+        return fallback with
+        {
+            BaseUrl = baseUrl,
+            Key = key,
+            Model = string.IsNullOrEmpty(model) ? fallback.Model : model,
+            Api = string.IsNullOrEmpty(api) ? fallback.Api : api
+        };
     }
 
     private string? Header(string name)
@@ -388,7 +425,8 @@ internal sealed class McpBridge : IAsyncDisposable
         Name = SpawnAgentsToolName,
         Title = "创建 Pen 内置多指针 Agent",
         Description = $"需要在 Pen 画布中看到多个独立指针时调用。代理会转发到 Pen 原生 {NativeSpawnAgentsToolName}，一次创建最多 {MaxBuiltInAgents} 个 designer agents。" +
-            "每个 config 项描述一项独立设计任务，并通过 containerNodes 限定到互不重叠的容器。内置 agents 使用 Pen 自身的模型、套餐额度和任务调度。" +
+            "每个 config 项描述一项独立设计任务，并通过 containerNodes 限定到互不重叠的容器。" +
+            "本机模拟网关运行时，代理会在转发前把 Pen 的模型出口切到本次调用方的上游（请求头 X-Pendev-Upstream-Base-Url / -Key / -Model / -Api 优先，否则用页面配置的默认上游），切换期间其他 spawn 会排队。" +
             (targetUri == null ? "传入当前活动 .pen 文件的 uri。" : $"代理已锁定目标文件 {targetUri}，传入的 uri 会被覆盖。"),
         InputSchema = JsonSerializer.SerializeToElement(new
         {
