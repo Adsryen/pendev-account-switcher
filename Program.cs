@@ -9,6 +9,10 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
         if (args.Length == 2 && args[0] == "--self-test") return Fixture.Run(args[1]);
+        if (args.Length == 4 && args[0] == "--gateway-check") return GatewayCheck.Run(int.Parse(args[1]), int.Parse(args[2]), args[3]);
+        if (args.Length == 2 && args[0] == "--page-timing") return PageTiming.Run(args[1]);
+        if (args.Length == 2 && args[0] == "--layout-check") return LayoutCheck.Run(args[1]);
+        if (args.Length == 2 && args[0] == "--warmup-check") return WarmupCheck.Run(args[1]);
         try
         {
             using var instance = new Mutex(false, @"Local\PenDev.AccountSwitcher.UI.v1");

@@ -90,6 +90,13 @@ internal static class Fixture
             {
                 form.Opacity = 0; form.ShowInTaskbar = false;
                 form.Show(); Application.DoEvents();
+                // 侧栏页面在启动后预热，切换只切可见性；等它建好再断言，避免把构造耗时算到点击上。
+                var preloadDeadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < preloadDeadline && Descendants(form).OfType<WorkspacePage>().Count() < 4)
+                { Application.DoEvents(); Thread.Sleep(15); }
+                Check(Descendants(form).OfType<WorkspacePage>().Count() == 4 && Descendants(form).OfType<GatewayPage>().Single().Visible == false,
+                    "sidebar pages preloaded");
+                logs.Add("PASS all four sidebar pages are built at startup and stay hidden");
                 var components = Descendants(form).ToList();
                 Check(components.OfType<Button>().Count(x => x.Text == "账号库") == 1 &&
                     components.OfType<Button>().All(x => x.Text != "已记录账号"), "single account navigation entry");
@@ -158,7 +165,7 @@ internal static class Fixture
                     settingsNav.PerformClick();
                     Check(ReferenceEquals(settings, Descendants(form).OfType<SettingsPage>().Single()), "settings page reused");
                 }
-                Check(Descendants(settings).OfType<LinkLabel>().Count() == 3 && Descendants(settings).Any(c => c.Text == $"v{Updates.Current}"), "about project and version");
+                Check(Descendants(settings).OfType<LinkLabel>().Count() == 3 && Descendants(settings).Any(c => c.Text == BuildInfo.Text), "about project and version");
                 logs.Add("PASS inline settings, active tab, theme previews and narrow/wide layouts");
                 var registrationNav = components.OfType<ActionButton>().Single(x => x.Text == "自动注册");
                 registrationNav.PerformClick();
@@ -201,9 +208,12 @@ internal static class Fixture
                 logs.Add("PASS batch count control and registration task survives tab navigation");
                 components.OfType<Button>().Single(x => x.Text == "账号库").PerformClick();
                 logs.Add("PASS MCP tab navigation, default loopback and persistent page state");
+                var usageDeadline = DateTime.UtcNow.AddSeconds(3);
+                while (DateTime.UtcNow < usageDeadline && !Descendants(form).OfType<AccountCard>().All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"))
+                { Application.DoEvents(); Thread.Sleep(15); }
                 var deck = Descendants(form).OfType<AccountCard>().ToList();
                 Check(deck.Count == 2, "UI startup");
-                Check(deck.All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"), "account card MCP usage");
+                Check(deck.All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"), "account card MCP usage: " + string.Join(" | ", deck.Select(card => card.AccessibleDescription)));
                 var autoPool = Descendants(form).OfType<ProductToggle>().Single(toggle => toggle.AccessibleName == "MCP 用满自动切换账号");
                 autoPool.Checked = true;
                 Check(AccountPoolSettings.Load(uiPoolFile).AutoSwitchWhenExhausted, "account pool auto-switch setting");
@@ -214,7 +224,7 @@ internal static class Fixture
                 Check(uiUsageCalls >= usageBeforeRefresh + 2 && Descendants(form).OfType<AccountCard>().All(card => card.AccessibleDescription == "MCP 活跃日  2 / 5"),
                     "manual MCP usage refresh");
                 logs.Add("PASS manual MCP usage refresh reloads visible account cards");
-                var search = components.OfType<TextBox>().Single();
+                var search = components.OfType<TextBox>().Single(x => x.AccessibleName == "搜索账号");
                 search.Text = "missing";
                 Check(!Descendants(form).OfType<AccountCard>().Any(), "search empty state");
                 search.Text = "B";
@@ -225,7 +235,7 @@ internal static class Fixture
                 Check(launched == 2 && uiStore.Read().Active == Guid.Empty && File.ReadAllText(uiLive) == A, "UI rollback");
                 form.Close();
             }
-            var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException("window placement was not saved on close");
+            var savedWindow = WindowPlacementStore.Read(windowFile) ?? throw new InvalidDataException($"window placement was not saved on close (exists={File.Exists(windowFile)}, path={windowFile})");
             Check(savedWindow is { Width: >= 750, Height: >= 500 }, "window placement dimensions");
             using (var trayForm = new SwitcherForm(uiStore, () => false, () => { },
                 windowPlacementFile: Path.Combine(temp.FullName, "tray-window.json"),
@@ -298,12 +308,12 @@ internal static class Fixture
             int opens = 0;
             using (var window = new SwitcherForm(history, () => false, () => opens++, windowPlacementFile: Path.Combine(temp.FullName, "history-window.json"),
                 usageLoader: (_, _) => Task.FromResult(new McpUsageDisplay(McpUsageState.Available, 4, 5)),
-                mcpProxySettingsFile: Path.Combine(temp.FullName, "history-mcp-proxy.json"), closeToTray: false))
+                mcpProxySettingsFile: Path.Combine(temp.FullName, "history-mcp-proxy.json"), closeToTray: false, gatewaySettingsFile: Path.Combine(temp.FullName, "history-gateway.json")))
             {
                 window.Opacity = 0; window.ShowInTaskbar = false; window.Show(); Application.DoEvents();
                 var controls = Descendants(window).ToList();
                 controls.OfType<Button>().Single(b => b.Text == "记录当前账号").PerformClick();
-                var searchBox = controls.OfType<TextBox>().Single();
+                var searchBox = controls.OfType<TextBox>().Single(x => x.AccessibleName == "搜索账号");
                 searchBox.Text = "b@example";
                 var match = Descendants(window).OfType<AccountCard>().Single();
                 Check(match.Account.Id == recordedB.Id, "UI email search");
