@@ -5,20 +5,56 @@ on:
 permissions:
   contents: read
 jobs:
-  package:
+  test:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Build portable ZIP and Windows Installer
+      # 版本与本地开发保持一致，升级时两边一起改。
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Flutter analyze and tests
+        shell: pwsh
+        working-directory: apps/desktop-flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+  package:
+    needs: test
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      # MSI 与便携包：脚本内部会构建 Flutter 并把 ui\ 目录带进安装包
+      - name: Build MSI and portable ZIP
         shell: pwsh
         run: ./packaging/build-release.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory "$env:RUNNER_TEMP/release-assets" -CreatePortableZip
+      # 单独再出一个只含前端的便携包（复用上一步的构建结果）
+      - name: Package Flutter front-end bundle
+        shell: pwsh
+        run: ./packaging/build-flutter.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory "$env:RUNNER_TEMP/flutter-assets" -SkipBuild
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-x64
+          path: ${{ runner.temp }}/flutter-assets/*.zip
           if-no-files-found: error
   release:
     needs: package
@@ -29,6 +65,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-x64
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: flutter-x64
           path: assets
       - name: Publish tagged release
         env:

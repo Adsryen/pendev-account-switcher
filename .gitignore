@@ -27,3 +27,32 @@ license-token.json
 .env
 .env.local
 *.sync-conflict-*
+
+# Local agent/task management (Trellis + platform skill dirs): a working method, not project code
+/.trellis/
+/.agents/
+/.dsh/
+
+# Vision subagent screenshot artifacts
+/.vision/
+/.tmp-vision/
+
+# Flutter app (apps/desktop-flutter)
+/apps/desktop-flutter/.dart_tool/
+/apps/desktop-flutter/build/
+/apps/desktop-flutter/.flutter-plugins
+/apps/desktop-flutter/.flutter-plugins-dependencies
+/apps/desktop-flutter/windows/flutter/ephemeral/
+
+# Pencil design dumps for cross-checking the Flutter UI
+/.design-dump/
+
+# Pencil MCP 客户端截图缓存
+/.tools/shots/
+
+# 设计稿的临时备份（.pen 本体入库，备份不入库）
+/UI/*.bak-*
+/UI/*.keep-*
+
+# 临时分析脚本
+/.pen-*

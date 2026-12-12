@@ -6,15 +6,32 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Pen Account Switcher is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Pen Account Switcher">
+        <!-- 服务与旧界面：不带参数默认转到 Flutter 前端，传 legacy-ui 参数才开旧界面 -->
         <Component Id="Application" Guid="E3D7C871-A65B-49D6-ADD2-4381BE90B129">
           <File Id="SwitcherExe" Source="$(PublishDir)\PenAccountSwitcher.exe" KeyPath="yes">
-            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Pen Account Switcher" Advertise="yes" Icon="PenIcon.exe" WorkingDirectory="INSTALLFOLDER" />
+            <Shortcut Id="LegacyStartMenu" Directory="ProgramMenuFolder" Name="Pen Account Switcher (旧版界面)"
+                      Advertise="yes" Icon="PenIcon.exe" WorkingDirectory="INSTALLFOLDER" />
           </File>
+        </Component>
+        <!-- Flutter 前端装进 ui 子目录，文件清单由 packaging/flutter-fragment.ps1 在构建时生成 -->
+        <Directory Id="FlutterDir" Name="ui" />
+        <!-- 快捷方式指向 Flutter 前端：这两条组件只放快捷方式和注册表键 -->
+        <Component Id="FlutterShortcuts" Guid="7C41D6A2-7F0B-4C2E-9E4A-1F6A3B7C9D21">
+          <RegistryValue Root="HKLM" Key="Software\Adsryen\PenAccountSwitcher" Name="FlutterUi" Type="integer" Value="1" KeyPath="yes" />
+          <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Pen Account Switcher"
+                    Target="[FlutterDir]pen_accounts.exe" WorkingDirectory="FlutterDir" Icon="PenIcon.exe" />
+          <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Pen Account Switcher"
+                    Target="[FlutterDir]pen_accounts.exe" WorkingDirectory="FlutterDir" Icon="PenIcon.exe" />
         </Component>
       </Directory>
     </StandardDirectory>
-    <Feature Id="Main" Title="Pen Account Switcher" Level="1"><ComponentRef Id="Application" /></Feature>
+    <Feature Id="Main" Title="Pen Account Switcher" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="FlutterShortcuts" />
+      <ComponentGroupRef Id="FlutterFiles" />
+    </Feature>
   </Package>
 </Wix>

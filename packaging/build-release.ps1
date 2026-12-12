@@ -1,5 +1,5 @@
-[CmdletBinding()]
-param([string]$Tag, [string]$OutputDirectory, [switch]$CreatePortableZip)
+﻿[CmdletBinding()]
+param([string]$Tag, [string]$OutputDirectory, [switch]$CreatePortableZip, [string]$FlutterDir)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (!$Tag) {
@@ -69,8 +69,23 @@ try {
     $syncReport = Join-Path $work 'sync-check.txt'
     $syncProcess = Start-Process -FilePath $exe -ArgumentList "--sync-check `"$syncReport`"" -WindowStyle Hidden -Wait -PassThru
     if ($syncProcess.ExitCode -ne 0) { throw "Release sync check failed. See $syncReport" }
+    # Flutter 前端：装进 MSI 的 ui 子目录，快捷方式指向它；没有现成产物就现场构建。
+    if (!$FlutterDir) {
+        Write-Output 'Building Flutter front-end'
+        Push-Location (Join-Path $root 'apps\desktop-flutter')
+        try { flutter build windows --release } finally { Pop-Location }
+        Confirm-Exit 'Flutter build'
+        $FlutterDir = Join-Path $root 'apps\desktop-flutter\build\windows\x64\runner\Release'
+    }
+    if (!(Test-Path (Join-Path $FlutterDir 'pen_accounts.exe'))) { throw "Flutter artifacts missing in $FlutterDir" }
+    # 文件清单：WiX 4 不能通配展开目录，构建时生成 fragment
+    $fragment = Join-Path $work 'flutter-files.wxs'
+    & (Join-Path $PSScriptRoot 'flutter-fragment.ps1') -Source $FlutterDir -OutputPath $fragment
     $msi = Join-Path $work "$stem-setup.msi"
-    dotnet tool run wix -- build packaging/Installer.wxs -arch x64 -d "Version=$version" -d "PublishDir=$publish" -intermediateFolder (Join-Path $work 'wix') -pdbtype none -o $msi
+    $wixArgs = @('build', 'packaging/Installer.wxs', $fragment, '-arch', 'x64', '-d', "Version=$version", '-d', "PublishDir=$publish",
+        '-intermediateFolder', (Join-Path $work 'wix'), '-pdbtype', 'none', '-o', $msi)
+
+    dotnet tool run wix -- @wixArgs
     Confirm-Exit 'MSI build'
     $sums = Join-Path $work SHA256SUMS.txt
     if ($CreatePortableZip) {
