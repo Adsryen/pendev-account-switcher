@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../api/pen_service.dart';
 import '../models/account.dart';
+import 'ui_preferences.dart';
 
 /// 侧栏可切换的页面。
 enum AppSection { accounts, gateway, mcp, registration, settings, components }
@@ -114,10 +115,11 @@ class AppState extends ChangeNotifier {
   static const String build = 'r12';
 
   AppSection section = AppSection.accounts;
-  ThemeMode themeMode = ThemeMode.dark;
+  ThemeMode themeMode = UiPreferences.readThemeMode() ?? ThemeMode.dark;
 
   /// 主题单独走一个 ValueNotifier：切主题只重建 MaterialApp，不牵动整棵树。
-  final ValueNotifier<ThemeMode> themeModeListenable = ValueNotifier<ThemeMode>(ThemeMode.dark);
+  final ValueNotifier<ThemeMode> themeModeListenable =
+      ValueNotifier<ThemeMode>(UiPreferences.readThemeMode() ?? ThemeMode.dark);
   bool penRunning = false;
   bool autoSwitch = true;
   String search = '';
@@ -446,6 +448,8 @@ class AppState extends ChangeNotifier {
   void setThemeMode(ThemeMode mode) {
     themeMode = mode;
     themeModeListenable.value = mode;
+    // 记住选择：下次启动直接用它，不再回到默认深色。
+    UiPreferences.writeThemeMode(mode);
     notifyListeners();
   }
 
