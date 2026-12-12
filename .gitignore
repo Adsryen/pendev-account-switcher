@@ -56,3 +56,4 @@ license-token.json
 
 # 临时分析脚本
 /.pen-*
+/.tools/last-output.txt
