@@ -628,12 +628,12 @@
                                   "type": "frame",
                                   "id": "NrOoY",
                                   "name": "状态",
-                                  "height": 24,
-                                  "fill": "#241F3D",
-                                  "cornerRadius": 999,
+                                  "height": 20,
+                                  "fill": "#35E0D0",
+                                  "cornerRadius": 10,
                                   "padding": [
                                     0,
-                                    10
+                                    8
                                   ],
                                   "alignItems": "center",
                                   "children": [
@@ -641,11 +641,11 @@
                                       "type": "text",
                                       "id": "h0iAqm",
                                       "name": "状态文",
-                                      "fill": "#35E0D0",
+                                      "fill": "#05110F",
                                       "fontFamily": "$m-font",
-                                      "fontSize": 11,
-                                      "fontWeight": "600",
-                                      "content": "● 使用中"
+                                      "fontSize": 10,
+                                      "fontWeight": "700",
+                                      "content": "使用中"
                                     }
                                   ]
                                 },
@@ -1098,12 +1098,12 @@
                                   "type": "frame",
                                   "id": "Qe87H",
                                   "name": "状态",
-                                  "height": 24,
+                                  "height": 20,
                                   "fill": "#1C1E33",
-                                  "cornerRadius": 999,
+                                  "cornerRadius": 10,
                                   "padding": [
                                     0,
-                                    10
+                                    8
                                   ],
                                   "alignItems": "center",
                                   "children": [
@@ -1113,9 +1113,9 @@
                                       "name": "状态文",
                                       "fill": "#B9B4D6",
                                       "fontFamily": "$m-font",
-                                      "fontSize": 11,
-                                      "fontWeight": "600",
-                                      "content": "● 上一个"
+                                      "fontSize": 10,
+                                      "fontWeight": "700",
+                                      "content": "上一个"
                                     }
                                   ]
                                 },
@@ -3427,12 +3427,12 @@
                                   "type": "frame",
                                   "id": "nU5gs",
                                   "name": "状态",
-                                  "height": 24,
-                                  "fill": "#241F3D",
-                                  "cornerRadius": 999,
+                                  "height": 20,
+                                  "fill": "#35E0D0",
+                                  "cornerRadius": 10,
                                   "padding": [
                                     0,
-                                    10
+                                    8
                                   ],
                                   "alignItems": "center",
                                   "children": [
@@ -3440,11 +3440,11 @@
                                       "type": "text",
                                       "id": "G2DI4",
                                       "name": "状态文",
-                                      "fill": "#35E0D0",
+                                      "fill": "#05110F",
                                       "fontFamily": "$m-font",
-                                      "fontSize": 11,
-                                      "fontWeight": "600",
-                                      "content": "● 使用中"
+                                      "fontSize": 10,
+                                      "fontWeight": "700",
+                                      "content": "使用中"
                                     }
                                   ]
                                 },
@@ -4057,12 +4057,12 @@
                                   "type": "frame",
                                   "id": "ByVJF",
                                   "name": "状态",
-                                  "height": 24,
+                                  "height": 20,
                                   "fill": "#1C1E33",
-                                  "cornerRadius": 999,
+                                  "cornerRadius": 10,
                                   "padding": [
                                     0,
-                                    10
+                                    8
                                   ],
                                   "alignItems": "center",
                                   "children": [
@@ -4072,9 +4072,9 @@
                                       "name": "状态文",
                                       "fill": "#B9B4D6",
                                       "fontFamily": "$m-font",
-                                      "fontSize": 11,
-                                      "fontWeight": "600",
-                                      "content": "● 上一个"
+                                      "fontSize": 10,
+                                      "fontWeight": "700",
+                                      "content": "上一个"
                                     }
                                   ]
                                 },
@@ -7089,12 +7089,12 @@
                                   "type": "frame",
                                   "id": "h8jMme",
                                   "name": "状态",
-                                  "height": 24,
-                                  "fill": "#241F3D",
-                                  "cornerRadius": 999,
+                                  "height": 20,
+                                  "fill": "#35E0D0",
+                                  "cornerRadius": 10,
                                   "padding": [
                                     0,
-                                    10
+                                    8
                                   ],
                                   "alignItems": "center",
                                   "children": [
@@ -7102,11 +7102,11 @@
                                       "type": "text",
                                       "id": "M4Ygpx",
                                       "name": "状态文",
-                                      "fill": "#35E0D0",
+                                      "fill": "#05110F",
                                       "fontFamily": "$m-font",
-                                      "fontSize": 11,
-                                      "fontWeight": "600",
-                                      "content": "● 使用中"
+                                      "fontSize": 10,
+                                      "fontWeight": "700",
+                                      "content": "使用中"
                                     }
                                   ]
                                 },
@@ -7559,12 +7559,12 @@
                                   "type": "frame",
                                   "id": "vkngN",
                                   "name": "状态",
-                                  "height": 24,
+                                  "height": 20,
                                   "fill": "#1C1E33",
-                                  "cornerRadius": 999,
+                                  "cornerRadius": 10,
                                   "padding": [
                                     0,
-                                    10
+                                    8
                                   ],
                                   "alignItems": "center",
                                   "children": [
@@ -7574,9 +7574,9 @@
                                       "name": "状态文",
                                       "fill": "#B9B4D6",
                                       "fontFamily": "$m-font",
-                                      "fontSize": 11,
-                                      "fontWeight": "600",
-                                      "content": "● 上一个"
+                                      "fontSize": 10,
+                                      "fontWeight": "700",
+                                      "content": "上一个"
                                     }
                                   ]
                                 },
@@ -21478,11 +21478,11 @@
                                       "name": "值",
                                       "width": "fill_container",
                                       "height": 20,
-                                      "fill": "#ECEAF6",
+                                      "fill": "#5E5A78",
                                       "fontFamily": "$m-font",
                                       "fontSize": 12.5,
                                       "fontWeight": "normal",
-                                      "content": "Nova Chen",
+                                      "content": "由服务为每个账号自动生成",
                                       "textGrowth": "fixed-width-height"
                                     }
                                   ]
@@ -21578,11 +21578,11 @@
                                       "name": "值",
                                       "width": "fill_container",
                                       "height": 20,
-                                      "fill": "#ECEAF6",
+                                      "fill": "#5E5A78",
                                       "fontFamily": "$m-mono",
                                       "fontSize": 12.5,
                                       "fontWeight": "normal",
-                                      "content": "Kx7-Rt2m-Qv9p",
+                                      "content": "由服务生成并随账号入库",
                                       "textGrowth": "fixed-width-height"
                                     },
                                     {
@@ -21661,6 +21661,19 @@
                           "fontSize": 11,
                           "fontWeight": "normal",
                           "content": "完成后将会话和登录密码加入账号库；Pen 已关闭时会直接成为当前会话。"
+                        },
+                        {
+                          "type": "text",
+                          "id": "b15yx",
+                          "name": "说明 · 服务模式",
+                          "width": "fill_container",
+                          "height": 20,
+                          "fill": "#A8A2C2",
+                          "fontFamily": "$m-font",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal",
+                          "content": "服务模式：显示名称与强密码由服务为每个账号生成，注册完成后随账号一起入库，上面两个框只是预览。",
+                          "textGrowth": "fixed-width-height"
                         }
                       ]
                     },
@@ -33311,8 +33324,8 @@
           "theme": {
             "外观": "深色"
           },
-          "width": 1280,
-          "height": 640,
+          "width": 1680,
+          "height": 460,
           "fill": "#0B0A10",
           "gap": 24,
           "padding": [
@@ -33592,6 +33605,130 @@
                           "fontSize": 13,
                           "fontWeight": "600",
                           "content": "删除账号"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "W0VMv",
+              "name": "弹窗 · 切换确认",
+              "width": 520,
+              "stroke": "#2E2B45",
+              "strokeWidth": 1,
+              "fill": "#1A1926",
+              "cornerRadius": 28,
+              "layout": "vertical",
+              "gap": 14,
+              "padding": [
+                22,
+                24,
+                20,
+                24
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "J0kBd",
+                  "name": "标题行",
+                  "width": "fill_container",
+                  "height": 28,
+                  "gap": 10,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "Z0KK7T",
+                      "name": "警告图标",
+                      "width": 22,
+                      "height": 22,
+                      "library": "Material Symbols Rounded",
+                      "icon": "warning",
+                      "fill": "#FF6B6B"
+                    },
+                    {
+                      "type": "text",
+                      "id": "S9BOjb",
+                      "name": "弹窗标题",
+                      "fill": "#ECEAF6",
+                      "fontFamily": "$m-font",
+                      "fontSize": 18,
+                      "fontWeight": "700",
+                      "content": "切换账号会重启 Pen"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "wUe3f",
+                  "name": "说明",
+                  "fill": "#A8A2C2",
+                  "fontFamily": "$m-font",
+                  "fontSize": 11.5,
+                  "fontWeight": "normal",
+                  "content": "正在运行的 Pen 会被关掉，用目标账号的会话重新启动，未保存的内容会中断。"
+                },
+                {
+                  "type": "frame",
+                  "id": "hC7yo",
+                  "name": "弹窗按钮",
+                  "width": "fill_container",
+                  "height": 44,
+                  "gap": 8,
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "zKSsz",
+                      "name": "按钮 · 取消",
+                      "height": 40,
+                      "fill": "#00000000",
+                      "cornerRadius": 999,
+                      "padding": [
+                        0,
+                        16
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "dQ3kq",
+                          "name": "文案",
+                          "fill": "#35E0D0",
+                          "fontFamily": "$m-font",
+                          "fontSize": 13,
+                          "fontWeight": "600",
+                          "content": "取消"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "MWCp3",
+                      "name": "按钮 · 切换并重启",
+                      "height": 40,
+                      "stroke": "#35E0D0",
+                      "fill": "#35E0D0",
+                      "cornerRadius": 999,
+                      "padding": [
+                        0,
+                        16
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "EvtYX",
+                          "name": "文案",
+                          "fill": "#05110F",
+                          "fontFamily": "$m-font",
+                          "fontSize": 13,
+                          "fontWeight": "600",
+                          "content": "切换并重启"
                         }
                       ]
                     }
@@ -36530,7 +36667,7 @@
                           "fontFamily": "$m-mono",
                           "fontSize": 16,
                           "fontWeight": "700",
-                          "content": "ACCOUNTS"
+                          "content": "账号库"
                         },
                         {
                           "type": "text",
@@ -36540,7 +36677,7 @@
                           "fontFamily": "$m-font",
                           "fontSize": 11,
                           "fontWeight": "normal",
-                          "content": "账号库 · 本地会话与 MCP 额度"
+                          "content": "本地会话与 MCP 额度 · 6 个配置 · 3 个已记录"
                         }
                       ]
                     },
@@ -36583,7 +36720,7 @@
                           "fontFamily": "$m-mono",
                           "fontSize": 10.5,
                           "fontWeight": "normal",
-                          "content": "search  name / email",
+                          "content": "搜索名称或邮箱",
                           "textGrowth": "fixed-width-height"
                         }
                       ]
@@ -36623,7 +36760,7 @@
                           "fontFamily": "$m-mono",
                           "fontSize": 10,
                           "fontWeight": "700",
-                          "content": "SYNC"
+                          "content": "同步"
                         }
                       ]
                     },
@@ -36662,7 +36799,7 @@
                           "fontFamily": "$m-mono",
                           "fontSize": 10,
                           "fontWeight": "700",
-                          "content": "NEW"
+                          "content": "新建"
                         }
                       ]
                     }
@@ -36772,7 +36909,18 @@
                       "children": [
                         {
                           "type": "text",
-                          "id": "bONy1",
+                          "id": "OKv49",
+                          "name": "账号状态标签",
+                          "fill": "#35E0D0",
+                          "fontFamily": "Inter",
+                          "fontSize": 10,
+                          "fontWeight": "700",
+                          "letterSpacing": 1,
+                          "content": "当前账号 · 共 6 个槽位"
+                        },
+                        {
+                          "type": "text",
+                          "id": "eR97e",
                           "name": "名称",
                           "fill": "#ECEAF6",
                           "fontFamily": "$m-font",
@@ -36782,7 +36930,7 @@
                         },
                         {
                           "type": "text",
-                          "id": "eDbU9",
+                          "id": "XDDqa",
                           "name": "邮箱",
                           "fill": "#9C97B5",
                           "fontFamily": "$m-mono",
@@ -36792,7 +36940,7 @@
                         },
                         {
                           "type": "frame",
-                          "id": "zhJbq",
+                          "id": "frY2U",
                           "name": "徽标行",
                           "height": 24,
                           "gap": 8,
@@ -36800,12 +36948,12 @@
                           "children": [
                             {
                               "type": "frame",
-                              "id": "uRT4q",
+                              "id": "xDy2B",
                               "name": "徽标 · 使用中",
                               "height": 24,
                               "stroke": "#35E0D0",
                               "strokeWidth": 1,
-                              "fill": "#10241F",
+                              "fill": "#35E0D0",
                               "cornerRadius": 6,
                               "padding": [
                                 0,
@@ -36817,19 +36965,19 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "OZKqV",
+                                  "id": "p1Y6QI",
                                   "name": "文",
-                                  "fill": "#35E0D0",
+                                  "fill": "#05110F",
                                   "fontFamily": "$m-mono",
                                   "fontSize": 10,
                                   "fontWeight": "700",
-                                  "content": "使用中"
+                                  "content": "Pen 运行中"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "ClsSw",
+                              "id": "d5Vzz",
                               "name": "徽标 · 上次切换",
                               "height": 24,
                               "stroke": "#242232",
@@ -36845,13 +36993,13 @@
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "odAEo",
+                                  "id": "MlPWM",
                                   "name": "文",
-                                  "fill": "#9C97B5",
+                                  "fill": "#A8A2C2",
                                   "fontFamily": "$m-mono",
                                   "fontSize": 10,
                                   "fontWeight": "normal",
-                                  "content": "21:40 已切换"
+                                  "content": "6 个槽位"
                                 }
                               ]
                             }
@@ -37648,7 +37796,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 9,
                                   "fontWeight": "normal",
-                                  "content": "12m"
+                                  "content": "12 分钟前"
                                 },
                                 {
                                   "type": "frame",
@@ -37864,7 +38012,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 9,
                                   "fontWeight": "normal",
-                                  "content": "3d"
+                                  "content": "3 天前"
                                 },
                                 {
                                   "type": "frame",
@@ -38263,7 +38411,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 9,
                                   "fontWeight": "normal",
-                                  "content": "NOW"
+                                  "content": "刚刚"
                                 },
                                 {
                                   "type": "frame",
@@ -38651,7 +38799,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 9,
                                   "fontWeight": "normal",
-                                  "content": "7d"
+                                  "content": "7 天前"
                                 },
                                 {
                                   "type": "frame",
@@ -39161,7 +39309,7 @@
                       "fontFamily": "$m-mono",
                       "fontSize": 10.5,
                       "fontWeight": "normal",
-                      "content": "WEBDAV SYNCED · 2m"
+                      "content": "WebDAV 已同步 · 2 分钟前"
                     }
                   ]
                 }
