@@ -258,7 +258,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -540,9 +540,9 @@
                           "name": "账号卡 · 个人账号",
                           "width": "fill_container",
                           "height": 196,
-                          "stroke": "#2E2B45",
-                          "strokeWidth": 1,
-                          "fill": "#22212F",
+                          "stroke": "#35E0D0",
+                          "strokeWidth": 2,
+                          "fill": "#101E1D",
                           "cornerRadius": 16,
                           "layout": "vertical",
                           "clip": true,
@@ -641,11 +641,11 @@
                                       "type": "text",
                                       "id": "h0iAqm",
                                       "name": "状态文",
-                                      "fill": "#D6CCFF",
+                                      "fill": "#35E0D0",
                                       "fontFamily": "$m-font",
                                       "fontSize": 11,
                                       "fontWeight": "600",
-                                      "content": "使用中"
+                                      "content": "● 使用中"
                                     }
                                   ]
                                 },
@@ -1115,7 +1115,7 @@
                                       "fontFamily": "$m-font",
                                       "fontSize": 11,
                                       "fontWeight": "600",
-                                      "content": "上一个"
+                                      "content": "● 上一个"
                                     }
                                   ]
                                 },
@@ -3057,7 +3057,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -3440,11 +3440,11 @@
                                       "type": "text",
                                       "id": "G2DI4",
                                       "name": "状态文",
-                                      "fill": "#D6CCFF",
+                                      "fill": "#35E0D0",
                                       "fontFamily": "$m-font",
                                       "fontSize": 11,
                                       "fontWeight": "600",
-                                      "content": "使用中"
+                                      "content": "● 使用中"
                                     }
                                   ]
                                 },
@@ -4074,7 +4074,7 @@
                                       "fontFamily": "$m-font",
                                       "fontSize": 11,
                                       "fontWeight": "600",
-                                      "content": "上一个"
+                                      "content": "● 上一个"
                                     }
                                   ]
                                 },
@@ -6016,7 +6016,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -6719,7 +6719,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -7102,11 +7102,11 @@
                                       "type": "text",
                                       "id": "M4Ygpx",
                                       "name": "状态文",
-                                      "fill": "#D6CCFF",
+                                      "fill": "#35E0D0",
                                       "fontFamily": "$m-font",
                                       "fontSize": 11,
                                       "fontWeight": "600",
-                                      "content": "使用中"
+                                      "content": "● 使用中"
                                     }
                                   ]
                                 },
@@ -7576,7 +7576,7 @@
                                       "fontFamily": "$m-font",
                                       "fontSize": 11,
                                       "fontWeight": "600",
-                                      "content": "上一个"
+                                      "content": "● 上一个"
                                     }
                                   ]
                                 },
@@ -9578,7 +9578,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -11207,7 +11207,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -12966,7 +12966,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -14614,7 +14614,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -16596,7 +16596,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -18590,7 +18590,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -20707,7 +20707,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -22394,7 +22394,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -24093,7 +24093,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -25915,7 +25915,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -26502,7 +26502,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 12.5,
                                   "fontWeight": "700",
-                                  "content": "v0.0.6"
+                                  "content": "v0.1.0"
                                 },
                                 {
                                   "type": "text",
@@ -26778,7 +26778,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -28263,7 +28263,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
@@ -28507,7 +28507,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 10,
                                   "fontWeight": "normal",
-                                  "content": "v0.0.6 · 构建号 r19"
+                                  "content": "v0.1.0 · 构建号 r21"
                                 }
                               ]
                             },
@@ -36485,7 +36485,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 9,
                   "fontWeight": "normal",
-                  "content": "v0.0.6"
+                  "content": "v0.1.0"
                 }
               ]
             },
