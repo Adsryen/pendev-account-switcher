@@ -17,6 +17,7 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     private Process? process;
     private string? profile;
     private string? pendingEmail;
+    private Uri? loginUri;
     private int nextId;
 
     private const string VisibleElement = "x=>x.getClientRects().length>0&&!x.disabled";
@@ -37,6 +38,7 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     internal async Task StartAsync(Uri page, bool headless, CancellationToken cancellationToken)
     {
         string chrome = FindChrome() ?? throw new FileNotFoundException("未找到 Google Chrome，请先安装 Chrome。");
+        loginUri = page;
         profile = Path.Combine(Path.GetTempPath(), "PenAccountSwitcher", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
@@ -62,33 +64,65 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         return arguments;
     }
 
-    internal async Task WaitForEmailAsync(CancellationToken cancellationToken) =>
-        await WaitForAsync(EmailSelector, TimeSpan.FromSeconds(45), "邮箱输入框", cancellationToken);
-
-    internal async Task SubmitEmailAsync(string email, CancellationToken cancellationToken)
+    // 服务端渲染的输入框先出现、React 注水后才接管：太早填写会被随后的重渲染清空，
+// 因此这里等输入框出现、尽量等文档就绪，再留一小段稳定期。readyState 迟迟不完成（第三方资源拖尾）也不死等。
+    internal async Task WaitForEmailAsync(CancellationToken cancellationToken)
     {
-        pendingEmail = email;
-        // 首次访问会先弹 Cookie 同意面板，它会挡住提交：先关掉，提交后仍然停在邮箱页就再补一次。
-        await DismissConsentAsync(cancellationToken);
-        await FillEmailAsync(email, cancellationToken);
-        bool resent = false;
+        await WaitForAsync(EmailSelector, TimeSpan.FromSeconds(60), "邮箱输入框", cancellationToken);
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
         while (DateTimeOffset.UtcNow < deadline)
         {
-            await Task.Delay(400, cancellationToken);
-            if (await EvaluateBooleanAsync(ConsentDismissScript(), cancellationToken))
+            if (await EvaluateBooleanAsync("document.readyState==='complete'", cancellationToken)) break;
+            await Task.Delay(300, cancellationToken);
+        }
+        await Task.Delay(1200, cancellationToken);
+    }
+
+    /// <summary>提交邮箱并确认页面真的进了「已发送」状态；被重置或丢参数就回到登录页重来。</summary>
+    internal async Task SubmitEmailAsync(string email, CancellationToken cancellationToken)
+    {
+        pendingEmail = email;
+        await WaitForEmailAsync(cancellationToken);
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            await DismissConsentAsync(cancellationToken);
+            await FillEmailAsync(email, cancellationToken);
+            if (await EmailAcceptedAsync(cancellationToken)) return;
+            if (attempt < 3)
             {
+                // 页面可能刚注水就重渲染，或退回了不带设备参数的裸登录页：重新进一次登录页再提交。
+                await RecoverLoginPageAsync(cancellationToken);
+            }
+        }
+        throw new TimeoutException("Chrome 页面没有接受邮箱地址。" + await PageStatusAsync(cancellationToken));
+    }
+
+    private async Task<bool> EmailAcceptedAsync(CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(20);
+        bool refilled = false;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await EvaluateBooleanAsync(EmailSentScript(), cancellationToken)) return true;
+            if (!refilled && await EvaluateBooleanAsync(ConsentDismissScript(), cancellationToken))
+            {
+                // 同意面板晚到时会挡住提交：点掉之后同一轮里补提交一次。
+                refilled = true;
                 await Task.Delay(300, cancellationToken);
-                if (!resent) { resent = true; await FillEmailAsync(email, cancellationToken); }
+                await FillEmailAsync(pendingEmail!, cancellationToken);
                 continue;
             }
-            if (!await EvaluateBooleanAsync(EmailSelector, cancellationToken)) return;
+            await Task.Delay(400, cancellationToken);
         }
-        if (!resent && await EvaluateBooleanAsync(EmailSelector, cancellationToken))
-        {
-            await FillEmailAsync(email, cancellationToken);
-            await DismissConsentAsync(cancellationToken);
-        }
+        return false;
+    }
+
+    /// <summary>回到设备登录页：邮箱表单被重置或地址丢了 device_user_code 时用。</summary>
+    private async Task RecoverLoginPageAsync(CancellationToken cancellationToken)
+    {
+        if (loginUri == null) return;
+        await NavigateAsync(loginUri, cancellationToken);
+        await WaitForEmailAsync(cancellationToken);
     }
 
     private async Task FillEmailAsync(string email, CancellationToken cancellationToken)
@@ -98,6 +132,12 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         await Task.Delay(250, cancellationToken);
         await EvaluateAsync(SubmitEmailScript(email), cancellationToken);
     }
+
+    /// <summary>提交成功的标志：进入「请查看收件箱」界面，或直接出现验证码输入框。</summary>
+    internal static string EmailSentScript() =>
+        "(()=>{const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
+        "if(/请查看收件箱|Check your inbox|改为输入验证码|Enter the code instead|点按邮件中的链接|Tap the link inside/i.test(text))return true;" +
+        "return !!document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"]');})()";
 
     /// <summary>点掉 Cookie 同意面板：优先「拒绝」，只有「接受」时也接受（两种选择都能继续注册）。</summary>
     internal async Task<bool> DismissConsentAsync(CancellationToken cancellationToken)
@@ -117,14 +157,20 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     // 打开邮件里的登录链接：页面读取 magic 参数完成登录，跳转时必须保留当前设备授权参数。
     internal async Task OpenLoginLinkAsync(Uri link, CancellationToken cancellationToken)
     {
-        string marker = Guid.NewGuid().ToString("N");
         string? target = await EvaluateStringAsync(LoginLinkTargetScript(link.AbsoluteUri), cancellationToken);
-        await EvaluateAsync("window.__penAccountSwitcherLink=" + JsonSerializer.Serialize(marker), cancellationToken);
-        using (var navigate = await CommandAsync("Page.navigate", new { url = target ?? link.AbsoluteUri }, cancellationToken))
+        await NavigateAsync(new Uri(target ?? link.AbsoluteUri), cancellationToken);
+    }
+
+    /// <summary>整页跳转，并用页面上的标记确认新文档真的加载了。</summary>
+    private async Task NavigateAsync(Uri target, CancellationToken cancellationToken)
+    {
+        string marker = Guid.NewGuid().ToString("N");
+        await EvaluateAsync("window.__penAccountSwitcherNav=" + JsonSerializer.Serialize(marker), cancellationToken);
+        using (var navigate = await CommandAsync("Page.navigate", new { url = target.AbsoluteUri }, cancellationToken))
             if (navigate.RootElement.TryGetProperty("error", out var error))
-                throw new InvalidOperationException("Chrome 打开登录链接失败：" + error.GetRawText());
-        await WaitForAsync("window.__penAccountSwitcherLink!==" + JsonSerializer.Serialize(marker), TimeSpan.FromSeconds(20),
-            "登录链接页面加载", cancellationToken);
+                throw new InvalidOperationException("Chrome 打开页面失败：" + error.GetRawText());
+        await WaitForAsync("window.__penAccountSwitcherNav!==" + JsonSerializer.Serialize(marker), TimeSpan.FromSeconds(20),
+            "页面跳转", cancellationToken);
     }
 
     // pen.dev 提交邮箱后默认停在「已发送登录链接」页面，验证码输入框只有点击「改为输入验证码」才会渲染。

@@ -212,7 +212,16 @@ internal sealed class RegistrationPage : WorkspacePage
                 .Select(TempMailClient.MessageKey).ToHashSet(StringComparer.Ordinal);
             await chrome.SubmitEmailAsync(mailbox.Address, cancellationToken);
             Progress("正在等待登录邮件");
-            var loginMessage = await mail.WaitForLoginMessageAsync(mailbox, TimeSpan.FromMinutes(5), Progress, cancellationToken, knownMessages);
+            TempMailMessage loginMessage;
+            try
+            {
+                loginMessage = await mail.WaitForLoginMessageAsync(mailbox, TimeSpan.FromMinutes(5), Progress, cancellationToken, knownMessages);
+            }
+            catch (TimeoutException timeout)
+            {
+                // 附上页面现场：到底是没发出去、卡在发送中，还是地址被重置了，一看就知道。
+                throw new TimeoutException(timeout.Message + await chrome.PageStatusAsync(cancellationToken), timeout);
+            }
             AppendLog("已收到登录邮件，正在确认登录方式。");
             VerificationCodeResult codeResult = VerificationCodeResult.Expired;
             bool signedInByLink = false;

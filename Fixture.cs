@@ -635,6 +635,7 @@ internal static class Fixture
                 ChromeCdpClient.LoginLinkTargetScript("https://www.pen.dev/login?magic=abc").Contains("device_user_code") &&
                 ChromeCdpClient.LoginLinkRejectedScript().Contains("登录链接") &&
                 ChromeCdpClient.ConsentDismissScript().Contains("cookie") && ChromeCdpClient.ConsentDismissScript().Contains("拒绝") &&
+                ChromeCdpClient.EmailSentScript().Contains("Check your inbox") && ChromeCdpClient.EmailSentScript().Contains("otp-code") &&
                 ChromeCdpClient.CodeScript("482731").Contains("pending") && ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileRequiredScript().Contains("getClientRects") && ChromeCdpClient.DeviceAuthorizationReadyScript().Contains("/login/device") &&
                 ChromeCdpClient.AccountCreatedScript().Contains("pen\\.dev") && ChromeCdpClient.AccountCreatedScript().Contains("欢迎") &&

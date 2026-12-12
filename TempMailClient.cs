@@ -102,7 +102,20 @@ internal sealed class TempMailClient
         return Array.Empty<string>();
     }
 
+    // 临时邮箱接口偶尔 TLS 抖动或超时：建邮箱失败会连带整批注册中止，这里给它两次重试。
     internal async Task<TempMailbox> CreateMailboxAsync(string domain, CancellationToken cancellationToken)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try { return await CreateMailboxOnceAsync(domain, cancellationToken); }
+            catch (Exception e) when (attempt < 3 && e is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            }
+        }
+    }
+
+    private async Task<TempMailbox> CreateMailboxOnceAsync(string domain, CancellationToken cancellationToken)
     {
         domain = domain.Trim().TrimStart('@');
         var payload = new { name = "pen" + Convert.ToHexString(RandomNumberGenerator.GetBytes(5)).ToLowerInvariant(), domain, enablePrefix = false };
