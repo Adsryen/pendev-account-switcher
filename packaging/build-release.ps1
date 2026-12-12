@@ -44,7 +44,9 @@ foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($destination)) {
     if (!$resolvedEntry.StartsWith($destination.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Output entry escaped destination: $resolvedEntry" }
     Remove-OutputEntry $resolvedEntry
 }
-$work = [IO.Directory]::CreateTempSubdirectory('pen-package-').FullName
+# Windows PowerShell 5.1 没有 Directory::CreateTempSubdirectory，这里手工建临时目录，7.x 与 5.1 都能跑。
+$work = Join-Path ([IO.Path]::GetTempPath()) ('pen-package-' + [Guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($work) | Out-Null
 $publish = Join-Path $work 'app'
 $stem = "PenAccountSwitcher-$version-r$revision-win-x64"
 function Confirm-Exit([string]$step) { if ($LASTEXITCODE -ne 0) { throw "$step exited with $LASTEXITCODE" } }
