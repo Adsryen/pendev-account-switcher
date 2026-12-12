@@ -112,8 +112,15 @@ class AppState extends ChangeNotifier {
     _recomputeStates();
   }
 
-  static const String version = 'v0.0.6';
-  static const String build = 'r12';
+  /// 离线（没连服务）时兜底显示的产品版本；连上服务后以服务回报的版本为准。
+  static const String version = 'v0.1.1';
+  static const String build = 'r24';
+
+  /// 服务回报的版本，连上后填。
+  String? serviceVersion;
+
+  /// 界面统一用这个显示版本：服务在就用服务版本，否则用内置常量。
+  String get displayVersion => serviceVersion == null ? version : 'v$serviceVersion';
 
   AppSection section = AppSection.accounts;
   ThemeMode themeMode = UiPreferences.readThemeMode() ?? ThemeMode.dark;
@@ -230,6 +237,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     serviceConnected = true;
+    serviceVersion = snapshot.version;
     serviceNote = '本地服务 · v${snapshot.version}';
     penRunning = snapshot.penRunning;
     autoSwitch = snapshot.autoSwitch;

@@ -58,7 +58,7 @@ class NavRail extends StatelessWidget {
           ],
           const Spacer(),
           Text(
-            AppState.version,
+            state.displayVersion,
             style: TextStyle(
               fontFamily: 'Consolas',
               fontSize: 9,
