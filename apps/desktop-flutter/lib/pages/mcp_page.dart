@@ -600,8 +600,10 @@ class _ConfigPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final Pal p = Pal.of(context);
     final TextStyle style = T.monoText(p.textSub, size: 11).copyWith(height: 1.15);
+    // 高度跟着行数走：stdio 配置有 8 行，写死 96 会把 args 那行裁掉。
+    final double height = (lines.length * 16.0) + 24;
     return Container(
-      height: 96,
+      height: height,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: p.panel,
