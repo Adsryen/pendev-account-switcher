@@ -58,11 +58,13 @@ internal sealed class SwitcherForm : Form
     private readonly string mcpProxySettingsFile;
     private readonly string accountPoolSettingsFile;
     private readonly string gatewaySettingsFile;
+    private readonly string syncSettingsFile;
     private readonly Func<LocalMcpConfig> mcpDetect;
 
     public SwitcherForm(ProfileStore store, Func<bool> running, Action launch, Func<Task<bool>>? closePen = null, string? windowPlacementFile = null,
         McpUsageClient? mcpUsageClient = null, Func<Guid, CancellationToken, Task<McpUsageDisplay>>? usageLoader = null,
-        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null, bool closeToTray = true, string? gatewaySettingsFile = null)
+        string? mcpProxySettingsFile = null, Func<LocalMcpConfig>? mcpDetect = null, string? accountPoolSettingsFile = null, bool closeToTray = true, string? gatewaySettingsFile = null,
+        string? syncSettingsFile = null)
     {
         this.store = store; this.running = running; this.launch = launch; this.closePen = closePen ?? PenClient.CloseGracefully;
         this.closeToTray = closeToTray;
@@ -74,6 +76,9 @@ internal sealed class SwitcherForm : Form
         // 没显式指定时跟随 MCP 配置所在目录，避免测试或子进程读到真实用户的网关配置。
         this.gatewaySettingsFile = gatewaySettingsFile
             ?? (mcpProxySettingsFile == null ? GatewaySettings.DefaultPath : Path.Combine(Path.GetDirectoryName(mcpProxySettingsFile)!, "model-gateway.json"));
+        // 同网关配置的处理：跟着 MCP 配置目录走，测试和子进程都不会读到真实用户的同步配置。
+        this.syncSettingsFile = syncSettingsFile
+            ?? (mcpProxySettingsFile == null ? SyncSettings.DefaultPath : Path.Combine(Path.GetDirectoryName(mcpProxySettingsFile)!, "webdav-sync.json"));
         this.mcpDetect = mcpDetect ?? LocalMcpConfig.Detect;
         Text = "Pen 账号切换器"; Font = Look.Font(9); StartPosition = FormStartPosition.CenterScreen; BackColor = Look.Canvas;
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96); ClientSize = new Size(974, 600); MinimumSize = new Size(750, 500);
@@ -175,7 +180,7 @@ internal sealed class SwitcherForm : Form
         FormClosing += (_, e) => {
             if (e.Cancel) return;
             SaveWindowPlacement();
-            try { gatewayPage?.Persist(); }
+            try { gatewayPage?.Persist(); settingsPage?.Persist(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException) { }
         };
         DpiChanged += (_, _) => BeginInvoke(Arrange); cards.SizeChanged += (_, _) => PositionCards();
@@ -185,7 +190,7 @@ internal sealed class SwitcherForm : Form
         EnsureMcpPage();
         gatewayPage = Mount(new GatewayPage(Clipboard.SetText, this.gatewaySettingsFile, mcpProxySettingsFile));
         gatewayPage.RunningChanged += SetGatewayBadge;
-        settingsPage = Mount(new SettingsPage());
+        settingsPage = Mount(new SettingsPage(store, Reload, syncSettingsFile));
         registrationPage = Mount(new RegistrationPage(store, running, Reload));
         mcpPage?.LoadContent();
         // 句柄与首绘一次性做完：之后切页只改可见性，不再创建控件、不再首绘。
@@ -297,7 +302,7 @@ internal sealed class SwitcherForm : Form
         if (next == View.Mcp) EnsureMcpPage();
         if (next == View.Gateway && gatewayPage == null) gatewayPage = Mount(new GatewayPage(Clipboard.SetText, this.gatewaySettingsFile, mcpProxySettingsFile));
         if (next == View.Registration && registrationPage == null) registrationPage = Mount(new RegistrationPage(store, running, Reload));
-        if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage());
+        if (next == View.Settings && settingsPage == null) settingsPage = Mount(new SettingsPage(store, Reload, syncSettingsFile));
         // 切页期间冻结重绘：布局与控件全部就位后一次性刷出，避免分块出现。
         WorkspacePage? target = next switch
         {

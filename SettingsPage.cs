@@ -6,12 +6,38 @@ internal sealed class SettingsPage : WorkspacePage
     private readonly ActionButton check = Action("检查更新", "refresh", 110, true);
     private readonly ActionButton portable = Action("下载便携 ZIP", "download", 132);
     private readonly ActionButton installer = Action("下载安装 MSI", "download", 140);
+    private readonly ActionButton appearance = Tab("外观", "appearance", "外观标签");
+    private readonly ActionButton syncTab = Tab("同步", "swap", "同步标签");
+    private readonly ActionButton about = Tab("版本与关于", "download", "版本与关于标签");
+    private readonly TableLayoutPanel appearanceBox = Box("外观内容");
+    private readonly TableLayoutPanel syncBox = Box("同步内容");
+    private readonly TableLayoutPanel aboutBox = Box("版本与关于内容");
+    private readonly SyncPage syncPage;
     private readonly CancellationTokenSource lifetime = new();
     private ReleaseInfo? release;
 
-    internal SettingsPage() : base("设置与关于", "自定义窗口外观，查看版本和项目信息。")
+    internal SettingsPage(ProfileStore? store = null, Action? reload = null, string? syncSettingsFile = null)
+        : base("设置与关于", "自定义窗口外观，查看版本和项目信息。")
     {
-        var appearance = Section("外观主题", "appearance");
+        var tabs = new FlowLayoutPanel {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+            WrapContents = false, Margin = Padding.Empty, BackColor = Look.Canvas, AccessibleName = "设置分类"
+        };
+        var strip = new[] { appearance, syncTab, about };
+        for (int i = 0; i < strip.Length; i++)
+        {
+            // 单独取一份下标：for 的 i 是共享变量，直接捕获会让三个按钮都切到最后一个标签。
+            int index = i;
+            strip[i].Margin = new Padding(0, 0, 8, 0);
+            strip[i].Click += (_, _) => ShowTab(index);
+            tabs.Controls.Add(strip[i]);
+        }
+        Append(Root, tabs, 12);
+        Append(Root, appearanceBox, 12);
+        Append(Root, syncBox, 12);
+        Append(Root, aboutBox, 12);
+
+        var theme = Section("外观主题", "appearance");
         var themes = new TableLayoutPanel { ColumnCount = 3, Dock = DockStyle.Top, Height = 78 };
         string[] names = ["跟随系统", "浅色", "深色"];
         foreach (var choice in Enum.GetValues<ThemeChoice>()) {
@@ -27,22 +53,69 @@ internal sealed class SettingsPage : WorkspacePage
                 }
             };
         }
-        Append(appearance, themes);
+        Append(theme, themes);
+        // 换父级即可把 section 移进「外观」容器：Controls.Add 会自动从页面根部摘除。
+        Append(appearanceBox, theme, 0);
+
+        syncPage = new SyncPage(store, reload, syncSettingsFile);
+        Append(syncBox, syncPage, 0);
+
         var updates = Section("版本更新", "download", BuildInfo.Text);
         status.Text = "通过 GitHub Releases 检查稳定版本。";
         Append(updates, status, 8);
         portable.Visible = installer.Visible = false;
         Append(updates, Row(check, portable, installer));
+        Append(aboutBox, updates, 12);
+
         var project = Section("Pen 账号切换器", "pen", "Windows");
         var author = Link("作者 · " + Updates.Author, "https://github.com/" + Updates.Author);
         var repo = Link("开源仓库 ↗", Updates.Repository);
         var releases = Link("发行记录 ↗", Updates.Repository + "/releases");
         Append(project, Row(author, repo, releases));
+        Append(aboutBox, project, 0);
+
         check.Click += async (_, _) => await Check();
         portable.Click += (_, _) => OpenOfficialPage(release?.Portable);
         installer.Click += (_, _) => OpenOfficialPage(release?.Installer);
+        ShowTab(0);
         FinishLayout();
     }
+
+    // WorkspacePage 的根 stack 是私有字段，页面级控件只能从 Controls 里取它；页内只有这一个 TableLayoutPanel。
+    private TableLayoutPanel Root => Controls.OfType<TableLayoutPanel>().First();
+
+    private static ActionButton Tab(string text, string glyph, string accessibleName) => new(text, glyph) {
+        Size = new Size(104, 33), Fill = Color.White, Ink = Look.Ink, Stroke = Look.Edge, AccessibleName = accessibleName
+    };
+
+    private static TableLayoutPanel Box(string accessibleName)
+    {
+        var box = new TableLayoutPanel {
+            ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+            Margin = Padding.Empty, BackColor = Look.Canvas, AccessibleName = accessibleName
+        };
+        box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        return box;
+    }
+
+    /// <summary>切换标签：未选中的容器隐藏，内容高度变了要重算滚动条。</summary>
+    private void ShowTab(int index)
+    {
+        var strip = new[] { appearance, syncTab, about };
+        for (int i = 0; i < strip.Length; i++)
+        {
+            strip[i].SelectedTab = i == index;
+            strip[i].Invalidate();
+        }
+        appearanceBox.Visible = index == 0;
+        syncBox.Visible = index == 1;
+        aboutBox.Visible = index == 2;
+        Relayout();
+    }
+
+    /// <summary>关闭程序前把同步表单落盘（防抖还没到点就退出时不丢最后一次编辑）。</summary>
+    internal void Persist() => syncPage.Persist();
+
     private LinkLabel Link(string text, string url)
     {
         var link = new LinkLabel { Text = text, AutoSize = true, Padding = new Padding(0, 3, 9, 3), LinkBehavior = LinkBehavior.HoverUnderline };

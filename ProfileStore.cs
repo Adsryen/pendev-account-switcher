@@ -120,6 +120,19 @@ internal sealed class ProfileStore
 
     public Catalog Read() { using var guard = Lock(); return Load(); }
 
+    /// <summary>账号库目录：同步引擎按槽位、快照目录直接读写其中的会话文件。</summary>
+    internal string VaultPath => vault;
+
+    /// <summary>同步合并完成后整体写回索引；只做与 Load 相同的结构校验，不做切换状态检查。</summary>
+    internal void WriteCatalog(Catalog state)
+    {
+        if (state is null || state.Version != 1 || state.Slots is null || state.Slots.Count == 0 ||
+            state.Slots.Any(s => s is null || string.IsNullOrWhiteSpace(s.Name)))
+            throw new IOException("同步结果不是可用的账号库，已放弃写入。");
+        using var guard = Lock();
+        Save(state);
+    }
+
     internal PenSessionCredential? ReadSessionCredential(Guid account)
     {
         using var guard = Lock();

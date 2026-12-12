@@ -36,6 +36,8 @@ internal class WorkspacePage : UserControl
         layoutWatch.Stop();
         LastLayoutMilliseconds = layoutWatch.ElapsedMilliseconds;
     }
+    /// <summary>标签页切换后内容高度变了，需要重算滚动条。</summary>
+    internal void Relayout() => UpdateScroll();
     protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateScroll(); }
     // 页面在隐藏状态下被改过尺寸时，显示时不会再收到 Resize，需要主动重排一次。
     [System.Runtime.InteropServices.DllImport("user32.dll")]

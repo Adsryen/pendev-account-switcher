@@ -18,7 +18,7 @@
 
 侧栏「自动注册」页面支持兼容 [cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email) 的 Temp 临时邮箱服务。填写部署地址后检测邮箱后缀候选，候选框与展开列表会随页面和内容宽度调整；勾选“每次注册随机使用一个邮箱后缀”后会在服务返回的候选中随机选择。可选填管理员密钥 `x-admin-auth` 与私有站点密码 `x-custom-auth`。程序优先使用 `/admin/new_address` 创建邮箱，并兼容 `/api/new_address`、`/api/parsed_mails`、`/api/mails`。配置保存在 `%LOCALAPPDATA%\PenAccountSwitcher\registration.json`，密钥和站点密码由 Windows DPAPI 按当前用户加密。
 
-点击「开始注册」会按“注册账号数量”依次创建临时邮箱，申请 pen.dev 设备登录码，并为每个账号使用带独立临时用户目录的本机 Chrome。数量范围为 1–20，每个账号都会生成新的显示名称和强密码，成功后立即归档，因此后续账号中止时已完成记录仍会保留。默认开启“无头运行 Chrome”，浏览器在后台完成自动化；关闭该开关后会显示窗口，便于人工接管。程序自动填写邮箱，只读取本次请求后的最新六位验证码；页面提示验证码失效时会自动重新获取并等待下一封邮件，最多尝试三次。验证码通过后会稳定检测并复检资料创建页、账号主页、设备授权确认页或已登录页面，再按实际状态继续。设备登录完成后，程序会将会话和实际设置成功的登录密码加入账号库；Pen 已关闭时会同时写入 `%USERPROFILE%\.pencil\session-desktop.json`，Pen 正在运行时会保留当前会话并将新账号保存为待切换记录。批量任务运行期间可以自由切换侧边栏页面，点击「取消」会停止当前账号和剩余批次。
+点击「开始注册」会按“注册账号数量”依次创建临时邮箱，申请 pen.dev 设备登录码，并为每个账号使用带独立临时用户目录的本机 Chrome。数量范围为 1–20，每个账号都会生成新的显示名称和强密码，成功后立即归档，因此后续账号中止时已完成记录仍会保留。默认开启“无头运行 Chrome”，浏览器在后台完成自动化；关闭该开关后会显示窗口，便于人工接管。程序自动填写邮箱；pen.dev 现在默认只发登录链接，登录页会停留在“请查看收件箱”，程序点击「改为输入验证码」切到验证码输入，再填入本次请求后邮件里最新的六位验证码。验证码被提示失效时会等页面倒计时结束后点击重新发送并等待下一封邮件，最多尝试三次。验证码通过后会稳定检测并复检资料创建页、账号主页、设备授权确认页或已登录页面，再按实际状态继续。设备登录完成后，程序会将会话和实际设置成功的登录密码加入账号库；Pen 已关闭时会同时写入 `%USERPROFILE%\.pencil\session-desktop.json`，Pen 正在运行时会保留当前会话并将新账号保存为待切换记录。批量任务运行期间可以自由切换侧边栏页面，点击「取消」会停止当前账号和剩余批次。
 
 ## 开发者密钥和 MCP 代理
 
@@ -95,4 +95,14 @@ git push origin v0.0.4
 
 CI 将标签写入程序版本，在 Windows x64 上构建自包含程序并运行自测。通过后会发布便携 ZIP、MSI 和 `SHA256SUMS.txt`。每次正式发布使用一个新的三段式标签。MSI 支持升级安装。
 
-在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.4` 会清理 `dist`，生成可直接运行的 `dist/portable/PenAccountSwitcher.exe`、MSI 和 `SHA256SUMS.txt`。GitHub Actions 使用 `-CreatePortableZip`，正式 Release 继续发布便携 ZIP、MSI 和校验文件。
+在 Windows 上使用 .NET 8 SDK 和 PowerShell 7.4 或更新版本，运行 `./packaging/build-release.ps1 -Tag v0.0.5` 会清理 `dist`，生成可直接运行的 `dist/portable/PenAccountSwitcher.exe`、MSI 和 `SHA256SUMS.txt`。GitHub Actions 使用 `-CreatePortableZip`，正式 Release 继续发布便携 ZIP、MSI 和校验文件。
+
+## WebDAV 同步
+
+「设置与关于」里新增「同步」标签，用任意 WebDAV 服务器在多台机器之间同步账号库。同步的内容就是本机账号库本身：`profiles.json` 里的槽位（别名、邮箱、当前配置指向）以及各槽位的会话快照。远端只放一个文件 `vault.pendev`，整库打包成一个容器，不做逐文件同步。
+
+WebDAV 密码与同步口令只以 DPAPI 密文保存在本机 `%LOCALAPPDATA%\PenAccountSwitcher\webdav-sync.json` 里，不上传、不写日志。同步口令用于加密远端内容：填了口令，上传的容器是 AES-GCM 密文，口令本身也只在本地派生密钥；换机器同步时必须填写同一个口令，否则读不出远端内容。不填口令时远端是明文容器，只适合自己完全可控的服务器。
+
+同步方向有三种：双向合并（两边都改过的槽位交给冲突策略处理）、只上传本机、只下载远端。冲突处理也有三种：两边都保留（较旧的那份另存为带「（冲突副本）」后缀的槽位，两边内容都留下）、以本机为准、以远端为准。开启「按间隔自动同步」后按设置的分钟数（5 到 1440）在后台同步，首次开关打开时会立刻同步一次。
+
+限制：账号密码与开发者密钥都由 DPAPI 绑定当前 Windows 账号，同步只搬运账号库文件，不搬运这份本机绑定关系，因此换机器后需要重新录入开发者密钥。
