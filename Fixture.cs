@@ -694,6 +694,19 @@ internal static class Fixture
                 ProfileStore.ReadLoginPassword(queued) == "QueuedPass2468", "running import preserves live session");
             logs.Add("PASS imported sessions keep plaintext passwords and preserve a running Pen session");
 
+            var deleteRoot = temp.CreateSubdirectory("delete-check").FullName;
+            File.WriteAllText(Path.Combine(deleteRoot, Modern), A);
+            var deleteStore = new ProfileStore(deleteRoot, () => false);
+            deleteStore.RecordCurrent();
+            var drop = deleteStore.ImportSession("drop@example.invalid", "fixture-drop-token", "DropPass2468");
+            var keep = deleteStore.Read().Slots.Single(slot => slot.Email == "a@example.invalid");
+            string keepSnapshot = Path.Combine(deleteStore.VaultPath, "saved-" + keep.Snapshot!.Value.ToString("N"));
+            deleteStore.Delete(keep.Id);
+            Expect<IOException>(() => deleteStore.Delete(drop.Id), "active account cannot be deleted");
+            Check(deleteStore.Read().Slots.All(slot => slot.Id != keep.Id) && !Directory.Exists(keepSnapshot) &&
+                deleteStore.Read().Slots.Any(slot => slot.Id == drop.Id), "account deletion");
+            logs.Add("PASS account deletion removes the slot and its snapshot while protecting the active account");
+
             var archiveRoot = temp.CreateSubdirectory("archive-source").FullName;
             File.WriteAllText(Path.Combine(archiveRoot, Modern), A);
             var archiveStore = new ProfileStore(archiveRoot, () => false);

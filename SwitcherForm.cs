@@ -644,6 +644,7 @@ internal sealed class SwitcherForm : Form
     }
     private void EditName(Slot? slot)
     {
+        bool deleted = false;
         using var dialog = new Form
         {
             Text = slot == null ? "新建配置" : "编辑账号",
@@ -651,7 +652,7 @@ internal sealed class SwitcherForm : Form
             BackColor = Look.Canvas,
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
-            ClientSize = new Size(430, 242),
+            ClientSize = new Size(430, 290),
             MinimizeBox = false,
             MaximizeBox = false,
             ShowInTaskbar = false
@@ -680,9 +681,34 @@ internal sealed class SwitcherForm : Form
             export.Click += (_, _) => ShowTransfer(slot, dialog);
             dialog.Controls.Add(export);
             dialog.Controls.Add(keys);
+            var hint = LabelOf(8); hint.Text = "删除后这个账号保存的会话快照会一起清除，无法恢复。"; hint.ForeColor = Look.Muted;
+            hint.SetBounds(148, 244, 264, 20);
+            var remove = new ActionButton("删除账号", "close") { Bounds = new(18, 236, 118, 36), Ink = Appearance.Ink(Color.Firebrick) };
+            remove.Click += (_, _) =>
+            {
+                if (MessageBox.Show(dialog, "删除「" + slot.Name + "」？保存的会话快照会一起清除，无法恢复。", "删除账号",
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                try
+                {
+                    store.Delete(slot.Id);
+                    deleted = true;
+                    dialog.DialogResult = DialogResult.Cancel;
+                    dialog.Close();
+                }
+                catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "删除账号"); }
+            };
+            dialog.Controls.AddRange([remove, hint]);
         }
         dialog.Shown += (_, _) => Appearance.Apply(dialog);
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var choice = dialog.ShowDialog(this);
+        if (deleted)
+        {
+            Reload();
+            feedback.ForeColor = Appearance.Ink(Look.Green);
+            feedback.Text = "账号已删除。";
+            return;
+        }
+        if (choice != DialogResult.OK) return;
         try { store.NameSlot(box.Text, slot?.Id); if (slot == null) { Navigate(View.Accounts); search.Clear(); } Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = slot == null ? "配置已创建。点击卡片上的「切换账号」进入 Pen。" : "名称已保存。"; }
         catch (Exception e) { ShowFailure(e); }
     }

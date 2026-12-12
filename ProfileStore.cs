@@ -204,6 +204,27 @@ internal sealed class ProfileStore
 
     internal static bool HasLoginPassword(Slot slot) => slot.Password != null || slot.ProtectedPassword != null;
 
+    /// <summary>删除一个槽位：先写索引，再清理它自己的会话快照，避免留下指向空目录的记录。</summary>
+    public void Delete(Guid account)
+    {
+        using var guard = Lock();
+        var state = Load();
+        RequireReady(state);
+        int index = state.Slots.FindIndex(s => s.Id == account);
+        if (index < 0) throw new ArgumentException("账号不存在。");
+        if (account == state.Active) throw new IOException("这是当前正在使用的账号。请先切换到其他账号，再删除它。");
+        var slot = state.Slots[index];
+        // Pen 当前登录的可能就是这个账号（例如手动改过索引）：删掉会连同它唯一的会话副本一起消失。
+        string? liveEmail = null;
+        try { liveEmail = ReadLogin()?.Email; } catch (InvalidDataException) { }
+        if (liveEmail != null && slot.Email != null && SameEmail(liveEmail, slot.Email))
+            throw new IOException("Pen 当前登录的就是「" + slot.Name + "」。请先切换到其他账号，再删除这个槽位。");
+        state.Slots.RemoveAt(index);
+        Save(state with { Previous = state.Previous == account ? null : state.Previous });
+        if (slot.Snapshot is Guid snapshot) TryClearOwnedDirectory(SnapshotPath(snapshot));
+        TryClearOwnedDirectory(SlotPath(account));
+    }
+
     internal static string ReadLoginPassword(Slot slot) => slot.Password ?? (slot.ProtectedPassword != null
         ? UnprotectLegacyPassword(slot.Id, slot.ProtectedPassword)
         : throw new InvalidOperationException("这个账号尚未保存登录密码。"));
