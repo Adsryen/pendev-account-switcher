@@ -78,18 +78,18 @@ internal sealed class TransferDialog : Form
     private void Export(IReadOnlyCollection<Guid>? slotIds)
     {
         if (busy) return;
-        var catalog = store.Read();
-        int available = slotIds is null ? catalog.Slots.Count : catalog.Slots.Count(slot => slotIds.Contains(slot.Id));
-        using var save = new SaveFileDialog
-        {
-            Title = "导出账号", Filter = AccountArchive.FileFilter, DefaultExt = "pendev", AddExtension = true,
-            FileName = FileName() + AccountArchive.Extension,
-            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
-        };
-        if (available == 0) { message.Text = "账号库还没有可导出的账号。"; return; }
-        if (save.ShowDialog(this) != DialogResult.OK) return;
         Run(() =>
         {
+            var catalog = store.Read();
+            int available = slotIds is null ? catalog.Slots.Count : catalog.Slots.Count(slot => slotIds.Contains(slot.Id));
+            if (available == 0) return "账号库还没有可导出的账号。";
+            using var save = new SaveFileDialog
+            {
+                Title = "导出账号", Filter = AccountArchive.FileFilter, DefaultExt = "pendev", AddExtension = true,
+                FileName = FileName() + AccountArchive.Extension,
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
+            };
+            if (save.ShowDialog(this) != DialogResult.OK) return null;
             var result = AccountArchive.Export(store, slotIds, passphrase.Text);
             File.WriteAllBytes(save.FileName, result.Content);
             string text = $"已导出 {result.Slots} 个账号到 {Path.GetFileName(save.FileName)}。";
@@ -100,14 +100,14 @@ internal sealed class TransferDialog : Form
     private void Import()
     {
         if (busy) return;
-        using var open = new OpenFileDialog
-        {
-            Title = "导入账号文件", Filter = AccountArchive.FileFilter, CheckFileExists = true,
-            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
-        };
-        if (open.ShowDialog(this) != DialogResult.OK) return;
         Run(() =>
         {
+            using var open = new OpenFileDialog
+            {
+                Title = "导入账号文件", Filter = AccountArchive.FileFilter, CheckFileExists = true,
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
+            };
+            if (open.ShowDialog(this) != DialogResult.OK) return null;
             var info = new FileInfo(open.FileName);
             if (info.Length > 64L * 1024 * 1024) throw new InvalidDataException("文件过大，不是账号迁移文件。");
             var report = AccountArchive.Import(store, File.ReadAllBytes(open.FileName), passphrase.Text);
@@ -116,13 +116,13 @@ internal sealed class TransferDialog : Form
         });
     }
 
-    private void Run(Func<string> action)
+    private void Run(Func<string?> action)
     {
         busy = true; exportAll.Enabled = exportOne.Enabled = importFile.Enabled = false;
         try
         {
-            message.ForeColor = Look.Muted;
-            message.Text = action();
+            string? text = action();
+            if (text != null) { message.ForeColor = Look.Muted; message.Text = text; }
         }
         catch (Exception e) { message.ForeColor = Appearance.Ink(Color.Firebrick); message.Text = e.Message; }
         finally

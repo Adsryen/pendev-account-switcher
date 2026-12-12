@@ -68,10 +68,50 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     internal async Task SubmitEmailAsync(string email, CancellationToken cancellationToken)
     {
         pendingEmail = email;
+        // 首次访问会先弹 Cookie 同意面板，它会挡住提交：先关掉，提交后仍然停在邮箱页就再补一次。
+        await DismissConsentAsync(cancellationToken);
+        await FillEmailAsync(email, cancellationToken);
+        bool resent = false;
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(400, cancellationToken);
+            if (await EvaluateBooleanAsync(ConsentDismissScript(), cancellationToken))
+            {
+                await Task.Delay(300, cancellationToken);
+                if (!resent) { resent = true; await FillEmailAsync(email, cancellationToken); }
+                continue;
+            }
+            if (!await EvaluateBooleanAsync(EmailSelector, cancellationToken)) return;
+        }
+        if (!resent && await EvaluateBooleanAsync(EmailSelector, cancellationToken))
+        {
+            await FillEmailAsync(email, cancellationToken);
+            await DismissConsentAsync(cancellationToken);
+        }
+    }
+
+    private async Task FillEmailAsync(string email, CancellationToken cancellationToken)
+    {
         await EvaluateAsync(PrepareEmailScript(), cancellationToken);
         using (await CommandAsync("Input.insertText", new { text = email }, cancellationToken)) { }
         await Task.Delay(250, cancellationToken);
         await EvaluateAsync(SubmitEmailScript(email), cancellationToken);
+    }
+
+    /// <summary>点掉 Cookie 同意面板：优先「拒绝」，只有「接受」时也接受（两种选择都能继续注册）。</summary>
+    internal async Task<bool> DismissConsentAsync(CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < 7; attempt++)
+        {
+            if (await EvaluateBooleanAsync(ConsentDismissScript(), cancellationToken))
+            {
+                await Task.Delay(300, cancellationToken);
+                return true;
+            }
+            await Task.Delay(250, cancellationToken);
+        }
+        return false;
     }
 
     // 打开邮件里的登录链接：页面读取 magic 参数完成登录，跳转时必须保留当前设备授权参数。
@@ -204,45 +244,49 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
 
     internal async Task<bool> SubmitProfileAsync(string displayName, string password, CancellationToken cancellationToken)
     {
-        for (int attempt = 1; attempt <= 2; attempt++)
+        if (await AccountCreationCompletedAsync(cancellationToken)) return false;
+        // 提交后按钮会变成「正在创建账号…」并禁用输入：这期间既不能重填，也不能当成失败。
+        if (!await EvaluateBooleanAsync(ProfileSubmittingScript(), cancellationToken))
         {
-            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
-            if (!await FillProfileFieldAsync(false, displayName, cancellationToken)) return false;
-            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
-            if (!await FillProfileFieldAsync(true, password, cancellationToken)) return false;
-            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
-            if (!await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken))
+            for (int attempt = 1; attempt <= 2; attempt++)
             {
-                if (await AccountCreationCompletedAsync(cancellationToken)) return false;
-                throw new InvalidOperationException("Chrome 页面没有保留姓名或账号密码输入值。");
+                if (!await FillProfileFieldAsync(false, displayName, cancellationToken)) return false;
+                if (!await FillProfileFieldAsync(true, password, cancellationToken)) return false;
+                if (!await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken)) continue;
+                try
+                {
+                    await EvaluateAsync(ProfileSubmitScript(displayName, password), cancellationToken, true);
+                }
+                catch (InvalidOperationException)
+                {
+                    if (await AccountCreationCompletedAsync(cancellationToken)) return false;
+                    throw;
+                }
+                await Task.Delay(600, cancellationToken);
+                if (await EvaluateBooleanAsync(ProfileSubmittingScript(), cancellationToken)) break;
             }
-            try
-            {
-                await EvaluateAsync(ProfileSubmitScript(displayName, password), cancellationToken, true);
-            }
-            catch (InvalidOperationException)
-            {
-                if (await AccountCreationCompletedAsync(cancellationToken)) return false;
-                throw;
-            }
-            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(18);
-            var submittedAt = DateTimeOffset.UtcNow;
-            while (DateTimeOffset.UtcNow < deadline)
-            {
-                if (await AccountCreationCompletedAsync(cancellationToken)) return true;
-                if (!await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"],input[type=\"password\"]')", cancellationToken)) return true;
-                bool retained = await EvaluateBooleanAsync(ProfileValueScript(displayName, password), cancellationToken);
-                if (!retained && DateTimeOffset.UtcNow - submittedAt > TimeSpan.FromSeconds(2)) break;
-                await Task.Delay(350, cancellationToken);
-            }
-            if (attempt < 2) await Task.Delay(500, cancellationToken);
+        }
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(45);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await AccountCreationCompletedAsync(cancellationToken)) return true;
+            bool formVisible = await EvaluateBooleanAsync("document.querySelector('input[autocomplete=\"new-password\"],input[type=\"password\"]')", cancellationToken);
+            bool submitting = await EvaluateBooleanAsync(ProfileSubmittingScript(), cancellationToken);
+            if (!formVisible && !submitting) return true;
+            await Task.Delay(400, cancellationToken);
         }
         throw new TimeoutException("姓名和密码提交后账号创建没有完成。" + await PageStatusAsync(cancellationToken));
     }
 
+    /// <summary>资料页正在提交：创建按钮已禁用且文案变成「正在创建账号」。</summary>
+    internal static string ProfileSubmittingScript() =>
+        "(()=>{const buttons=[...document.querySelectorAll('button')].filter(x=>x.getClientRects().length>0);" +
+        "return buttons.some(x=>x.disabled&&/(正在创建|创建中|creating)/i.test((x.innerText||'').trim()));})()";
+
     private async Task<bool> FillProfileFieldAsync(bool password, string value, CancellationToken cancellationToken)
     {
         if (await AccountCreationCompletedAsync(cancellationToken)) return false;
+        if (await EvaluateBooleanAsync(ProfileSubmittingScript(), cancellationToken)) return false;
         try
         {
             await EvaluateAsync(ProfileFocusScript(password), cancellationToken, true);
@@ -250,17 +294,19 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         catch (InvalidOperationException)
         {
             if (await AccountCreationCompletedAsync(cancellationToken)) return false;
+            if (await EvaluateBooleanAsync(ProfileSubmittingScript(), cancellationToken)) return false;
             throw;
         }
         if (await AccountCreationCompletedAsync(cancellationToken)) return false;
         using (await CommandAsync("Input.insertText", new { text = value }, cancellationToken)) { }
         await Task.Delay(180, cancellationToken);
-        if (!await EvaluateBooleanAsync(ProfileFieldValueScript(password, value), cancellationToken))
-        {
-            if (await AccountCreationCompletedAsync(cancellationToken)) return false;
-            throw new InvalidOperationException(password ? "Chrome 页面账号密码填充失败。" : "Chrome 页面姓名填充失败。");
-        }
-        return true;
+        if (await EvaluateBooleanAsync(ProfileFieldValueScript(password, value), cancellationToken)) return true;
+        // 有的资料页输入框会吞掉整段输入：退回原生 setter + input/change 事件再填一次。
+        await EvaluateAsync(ProfileSetValueScript(password, value), cancellationToken);
+        await Task.Delay(200, cancellationToken);
+        if (await EvaluateBooleanAsync(ProfileFieldValueScript(password, value), cancellationToken)) return true;
+        if (await AccountCreationCompletedAsync(cancellationToken)) return false;
+        throw new InvalidOperationException(password ? "Chrome 页面账号密码填充失败。" : "Chrome 页面姓名填充失败。");
     }
 
     private async Task<bool> DeviceAuthorizationReadyAsync(CancellationToken cancellationToken) =>
@@ -355,18 +401,29 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "const target=controls.find(x=>{const text=(x.innerText||x.textContent||'').replace(/\\s+/g,' ').trim();return text.length>0&&text.length<=40&&pattern.test(text);});" +
         "if(!target)return false;target.click();return true;})()";
 
-    // 页面用 magic/token 参数识别登录链接；把该参数搬到当前地址上以保留设备授权参数。
+    // 邮件里的登录链接本身就带着本次设备授权的参数：按原样跳转，缺哪个再补哪个，绝不改写它自己的 token 参数。
     internal static string LoginLinkTargetScript(string link) =>
-        "(()=>{const link=new URL(" + JsonSerializer.Serialize(link) + ");" +
-        "const key=['magic','token','code','t'].find(name=>link.searchParams.get(name));" +
-        "if(!key)return link.href;" +
-        "const current=new URL(location.href);current.searchParams.set(key,link.searchParams.get(name));return current.href;})()";
+        "(()=>{const link=new URL(" + JsonSerializer.Serialize(link) + ");const current=new URL(location.href);" +
+        "for(const key of ['callbackUrl','device_auth','state','device_user_code'])" +
+        "if(!link.searchParams.get(key)&&current.searchParams.get(key))link.searchParams.set(key,current.searchParams.get(key));" +
+        "return link.href;})()";
 
     internal static string LoginLinkRejectedScript() =>
         "(()=>{const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
         "if(/(verification|login|sign-in)\\s*link.{0,30}(expired|invalid)|(expired|invalid).{0,30}(verification|login|sign-in)\\s*link|登录链接.{0,20}(失效|无效|过期|错误)|(失效|无效|过期).{0,12}登录链接/i.test(text))return true;" +
         "const email=[...document.querySelectorAll('input')].some(x=>x.getClientRects().length>0&&(x.id==='otp-email'||x.type==='email'||x.autocomplete==='email'));" +
         "return email&&!new URLSearchParams(location.search).has('magic');})()";
+
+    // 只在页面出现「Cookie」字样时处理，避免误点页面上其他的「接受 / 拒绝」按钮。
+    internal static string ConsentDismissScript() =>
+        "(()=>{const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
+        "if(!/cookie/i.test(text))return false;" +
+        "const visible=x=>x.getClientRects().length>0&&!x.disabled;" +
+        "const label=x=>(x.innerText||x.textContent||'').replace(/\\s+/g,' ').trim();" +
+        "const buttons=[...document.querySelectorAll('button,[role=button]')].filter(visible);" +
+        "const reject=buttons.find(x=>/^(拒绝|全部拒绝|仅必要|reject|reject all|decline|necessary only)$/i.test(label(x)));" +
+        "const accept=buttons.find(x=>/^(接受|全部接受|接受全部|accept|accept all|allow all|allow)$/i.test(label(x)));" +
+        "const target=reject||accept;if(!target)return false;target.click();return true;})()";
 
     internal static string CodeRejectedScript() =>
         "(()=>{const input=" + CodeSelector + ";if(!input)return false;const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
@@ -411,6 +468,16 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
 
     internal static string ProfileValueScript(string displayName, string password) =>
         "(" + ProfileFieldValueScript(false, displayName) + "&&" + ProfileFieldValueScript(true, password) + ")";
+
+    /// <summary>原生 setter + input/change：React 受控输入框只认这条路径，整段输入被吞时用它兜底。</summary>
+    internal static string ProfileSetValueScript(bool password, string value) =>
+        "(()=>{const inputs=[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0&&!x.disabled);const input=" +
+        (password ? "inputs.find(x=>x.autocomplete==='new-password'||x.type==='password')"
+            : "inputs.find(x=>x.autocomplete==='name'||x.name==='realName'||x.id?.toLowerCase().includes('name'))||inputs.find(x=>x.type!=='password'&&x.type!=='email'&&x.type!=='hidden')") +
+        ";if(!input)return false;input.focus();" +
+        "const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(input," + JsonSerializer.Serialize(value) + ");" +
+        "input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:" + JsonSerializer.Serialize(value) + "}));" +
+        "input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()";
 
     internal static string ProfileSubmitScript(string displayName, string password) =>
         "(()=>{if(!" + ProfileValueScript(displayName, password) + ")throw new Error('profile values missing before submit');" +
@@ -495,7 +562,7 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         return JsonDocument.Parse(value.GetString()!);
     }
 
-    private async Task<string> PageStatusAsync(CancellationToken cancellationToken)
+    internal async Task<string> PageStatusAsync(CancellationToken cancellationToken)
     {
         const string expression = "JSON.stringify({url:location.href,heading:document.querySelector('h1')?.innerText||'',error:[...document.querySelectorAll('[role=alert],.text-red-600')].map(x=>x.innerText).filter(Boolean).join(' | '),inputs:[...document.querySelectorAll('input')].filter(x=>x.getClientRects().length>0).map(x=>({type:x.type,id:x.id,name:x.name,autocomplete:x.autocomplete,valueLength:x.value.length})),buttons:[...document.querySelectorAll('button')].filter(x=>x.getClientRects().length>0).map(x=>(x.innerText||'').trim()).filter(Boolean)})";
         using var result = await CommandAsync("Runtime.evaluate", new { expression, returnByValue = true }, cancellationToken);

@@ -154,7 +154,8 @@ internal sealed class TempMailClient
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
-            foreach (var message in NewestFirst(await GetMessagesAsync(mailbox, cancellationToken)))
+            var messages = await ReceivedAsync(mailbox, progress, cancellationToken);
+            foreach (var message in NewestFirst(messages))
             {
                 if (ignoredMessages?.Contains(MessageKey(message)) == true) continue;
                 string haystack = Haystack(message);
@@ -177,7 +178,8 @@ internal sealed class TempMailClient
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
-            foreach (var message in NewestFirst(await GetMessagesAsync(mailbox, cancellationToken)))
+            var messages = await ReceivedAsync(mailbox, progress, cancellationToken);
+            foreach (var message in NewestFirst(messages))
             {
                 if (ignoredMessages?.Contains(MessageKey(message)) == true) continue;
                 if (!LooksLikeLoginMail(Haystack(message))) continue;
@@ -188,6 +190,23 @@ internal sealed class TempMailClient
             await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
         }
         throw new TimeoutException("等待 pen.dev 登录邮件超时。");
+    }
+
+    /// <summary>临时邮箱接口偶尔超时或断开：这类瞬时错误不能中断整批注册，按轮询继续等。</summary>
+    private async Task<IReadOnlyList<TempMailMessage>> ReceivedAsync(TempMailbox mailbox, Action<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        try { return await GetMessagesAsync(mailbox, cancellationToken); }
+        catch (HttpRequestException e)
+        {
+            progress?.Invoke("临时邮箱接口暂时不可用（" + e.Message + "），稍后重试…");
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            progress?.Invoke("临时邮箱接口响应超时，稍后重试…");
+        }
+        await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+        return Array.Empty<TempMailMessage>();
     }
 
     private static IEnumerable<TempMailMessage> NewestFirst(IReadOnlyList<TempMailMessage> messages) => messages

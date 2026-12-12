@@ -629,8 +629,9 @@ internal static class Fixture
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.CodeEntrySwitchScript().Contains("改为输入验证码") && ChromeCdpClient.CodeEntrySwitchScript().Contains("code instead") &&
                 ChromeCdpClient.LoginLinkTargetScript("https://www.pen.dev/login?magic=abc").Contains("searchParams.set") &&
-                ChromeCdpClient.LoginLinkTargetScript("https://www.pen.dev/login?magic=abc").Contains("magic") &&
+                ChromeCdpClient.LoginLinkTargetScript("https://www.pen.dev/login?magic=abc").Contains("device_user_code") &&
                 ChromeCdpClient.LoginLinkRejectedScript().Contains("登录链接") &&
+                ChromeCdpClient.ConsentDismissScript().Contains("cookie") && ChromeCdpClient.ConsentDismissScript().Contains("拒绝") &&
                 ChromeCdpClient.CodeScript("482731").Contains("pending") && ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileRequiredScript().Contains("getClientRects") && ChromeCdpClient.DeviceAuthorizationReadyScript().Contains("/login/device") &&
                 ChromeCdpClient.AccountCreatedScript().Contains("pen\\.dev") && ChromeCdpClient.AccountCreatedScript().Contains("欢迎") &&
@@ -701,10 +702,10 @@ internal static class Fixture
             var landed = AccountArchive.Import(archiveTarget, portable.Content, null);
             var sealedFile = AccountArchive.Export(archiveStore, [archived.Id], "kite-passphrase");
             var reimported = AccountArchive.Import(archiveTarget, sealedFile.Content, "kite-passphrase");
-            var restored = archiveTarget.Read().Slots.Single(slot => slot.Email == "a@example.invalid");
+            var restoredSlot = archiveTarget.Read().Slots.Single(slot => slot.Email == "a@example.invalid");
             Check(portable.Slots == 1 && portable.KeysDropped && landed.Added == 1 && landed.Updated == 0 &&
                 ArchiveImportRejects(archiveTarget, sealedFile.Content, null) && reimported.Updated == 1 &&
-                restored.ProtectedKey == null && archiveTarget.ReadSessionCredential(restored.Id)?.Token == "fixture-a",
+                restoredSlot.ProtectedKey == null && archiveTarget.ReadSessionCredential(restoredSlot.Id)?.Token == "fixture-a",
                 "account archive export and import");
             logs.Add("PASS account archive exports portable slots and merges them back by email");
             logs.Add("RESULT PASS");
