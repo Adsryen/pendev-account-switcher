@@ -211,24 +211,50 @@ internal sealed class RegistrationPage : WorkspacePage
             var knownMessages = (await mail.GetMessagesAsync(mailbox, cancellationToken))
                 .Select(TempMailClient.MessageKey).ToHashSet(StringComparer.Ordinal);
             await chrome.SubmitEmailAsync(mailbox.Address, cancellationToken);
-            Progress("正在切换到验证码输入");
-            await chrome.WaitForCodeAsync(cancellationToken, Progress);
+            Progress("正在等待登录邮件");
+            var loginMessage = await mail.WaitForLoginMessageAsync(mailbox, TimeSpan.FromMinutes(5), Progress, cancellationToken, knownMessages);
+            AppendLog("已收到登录邮件，正在确认登录方式。");
             VerificationCodeResult codeResult = VerificationCodeResult.Expired;
-            for (int attempt = 1; attempt <= 3 && codeResult == VerificationCodeResult.Expired; attempt++)
+            bool signedInByLink = false;
+            string? loginLink = TempMailClient.ExtractLoginLink(loginMessage.Subject + "\n" + loginMessage.Sender + "\n" + loginMessage.Content);
+            if (loginLink != null)
             {
-                Progress(attempt == 1 ? "等待临时邮箱验证码" : $"等待第 {attempt} 个新验证码");
-                var code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), Progress, cancellationToken, knownMessages);
-                AppendLog($"已收到第 {attempt} 个验证码，正在填写 Chrome 页面。");
-                await chrome.SubmitCodeAsync(code, cancellationToken);
-                Progress("正在确认验证码结果");
-                codeResult = await chrome.WaitForCodeResultAsync(cancellationToken);
-                if (codeResult == VerificationCodeResult.Expired && attempt < 3)
+                Progress("正在打开邮件中的登录链接");
+                try
                 {
-                    Progress("验证码已失效，等待页面允许重新发送验证码");
-                    await chrome.RequestNewCodeAsync(cancellationToken);
+                    await chrome.OpenLoginLinkAsync(new Uri(loginLink), cancellationToken);
+                    AppendLog("已在 Chrome 中打开登录链接。");
+                    codeResult = await chrome.WaitForLoginLinkResultAsync(cancellationToken);
+                    signedInByLink = codeResult != VerificationCodeResult.Expired;
+                    AppendLog(signedInByLink ? "登录链接已生效。" : "登录链接已失效，改用邮件验证码。");
+                }
+                catch (TimeoutException timeout)
+                {
+                    AppendLog(timeout.Message);
+                    AppendLog("登录链接没有继续，改用邮件验证码。");
                 }
             }
-            if (codeResult == VerificationCodeResult.Expired) throw new InvalidOperationException("连续三次验证码均已失效，请重新开始注册。");
+            else AppendLog("登录邮件里没有可用的登录链接，改用邮件验证码。");
+            if (!signedInByLink)
+            {
+                Progress("正在切换到验证码输入");
+                await chrome.WaitForCodeAsync(cancellationToken, Progress);
+                for (int attempt = 1; attempt <= 3 && codeResult == VerificationCodeResult.Expired; attempt++)
+                {
+                    string? code = attempt == 1 ? TempMailClient.ExtractVerificationCode(loginMessage) : null;
+                    if (code == null)
+                    {
+                        Progress(attempt == 1 ? "正在请求邮件验证码" : $"正在请求第 {attempt} 个新验证码");
+                        await chrome.RequestNewCodeAsync(cancellationToken);
+                        code = await mail.WaitForCodeAsync(mailbox, TimeSpan.FromMinutes(5), Progress, cancellationToken, knownMessages);
+                    }
+                    AppendLog($"使用第 {attempt} 个验证码填写 Chrome 页面。");
+                    await chrome.SubmitCodeAsync(code, cancellationToken);
+                    Progress("正在确认验证码结果");
+                    codeResult = await chrome.WaitForCodeResultAsync(cancellationToken);
+                }
+                if (codeResult == VerificationCodeResult.Expired) throw new InvalidOperationException("登录链接和连续三次验证码都没有通过，请重新开始注册。");
+            }
             bool needsProfile = codeResult == VerificationCodeResult.ProfileRequired;
             bool profileSubmitted = false;
             if (needsProfile)

@@ -623,6 +623,9 @@ internal static class Fixture
                 !ChromeCdpClient.LaunchArguments(new Uri("https://www.pen.dev/login/device"), "fixture-profile", false).Contains("--headless=new") &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
                 ChromeCdpClient.CodeEntrySwitchScript().Contains("改为输入验证码") && ChromeCdpClient.CodeEntrySwitchScript().Contains("code instead") &&
+                ChromeCdpClient.LoginLinkTargetScript("https://www.pen.dev/login?magic=abc").Contains("searchParams.set") &&
+                ChromeCdpClient.LoginLinkTargetScript("https://www.pen.dev/login?magic=abc").Contains("magic") &&
+                ChromeCdpClient.LoginLinkRejectedScript().Contains("登录链接") &&
                 ChromeCdpClient.CodeScript("482731").Contains("pending") && ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileRequiredScript().Contains("getClientRects") && ChromeCdpClient.DeviceAuthorizationReadyScript().Contains("/login/device") &&
                 ChromeCdpClient.AccountCreatedScript().Contains("pen\\.dev") && ChromeCdpClient.AccountCreatedScript().Contains("欢迎") &&
@@ -634,6 +637,11 @@ internal static class Fixture
                 TempMailClient.ExtractVerificationCode("Open https://www.pen.dev/login?token=ab123456cd to continue.") == null &&
                 TempMailClient.ExtractVerificationCode("We sent a sign-in link and a 6-digit code to pen@example.invalid.\n验证码：482 731") == "482731" &&
                 TempMailClient.ExtractVerificationCode("Your verification code is 593842") == "593842", "verification code extraction ignores sign-in links");
+            Check(TempMailClient.ExtractLoginLink("<p>Open <a href=\"https://www.pen.dev/login?magic=abc123\">this link</a></p>") == "https://www.pen.dev/login?magic=abc123" &&
+                TempMailClient.ExtractLoginLink("继续：https://www.pen.dev/login?callbackUrl=%2Fwork&token=zzz.") != null &&
+                TempMailClient.ExtractLoginLink("https://www.pen.dev/unsubscribe?email=pen%40example.invalid&code=1") == null &&
+                TempMailClient.ExtractLoginLink("https://www.pen.dev/login") == null &&
+                TempMailClient.ExtractLoginLink("https://example.invalid/login?magic=abc") == null, "login link extraction ignores unsubscribe links");
             var generatedPassword = RegistrationPage.GeneratePassword();
             var generatedName = RegistrationPage.GenerateDisplayName();
             Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit) &&

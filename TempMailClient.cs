@@ -154,29 +154,78 @@ internal sealed class TempMailClient
         var deadline = DateTimeOffset.UtcNow + timeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
-            var messages = await GetMessagesAsync(mailbox, cancellationToken);
-            foreach (var message in messages.Select((value, index) => (value, index))
-                .OrderByDescending(item => item.value.ReceivedAt ?? DateTimeOffset.MinValue)
-                .ThenBy(item => item.index).Select(item => item.value))
+            foreach (var message in NewestFirst(await GetMessagesAsync(mailbox, cancellationToken)))
             {
-                string messageKey = MessageKey(message);
-                if (ignoredMessages?.Contains(messageKey) == true) continue;
-                string haystack = message.Subject + "\n" + message.Sender + "\n" + message.Content;
+                if (ignoredMessages?.Contains(MessageKey(message)) == true) continue;
+                string haystack = Haystack(message);
+                if (!LooksLikeLoginMail(haystack)) continue;
                 string? code = ExtractVerificationCode(haystack);
-                if (code != null && (haystack.Contains("pen.dev", StringComparison.OrdinalIgnoreCase) ||
-                    haystack.Contains("pencil", StringComparison.OrdinalIgnoreCase) ||
-                    haystack.Contains("verification", StringComparison.OrdinalIgnoreCase) ||
-                    haystack.Contains("验证码", StringComparison.OrdinalIgnoreCase)))
-                {
-                    ignoredMessages?.Add(messageKey);
-                    return code;
-                }
+                if (code == null) continue;
+                ignoredMessages?.Add(MessageKey(message));
+                return code;
             }
             progress?.Invoke("等待本次请求的新验证码邮件…");
             await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
         }
         throw new TimeoutException("等待邮箱验证码超时。");
     }
+
+    // 登录邮件可能同时带登录链接和验证码，先取整封邮件再决定用链接还是验证码。
+    internal async Task<TempMailMessage> WaitForLoginMessageAsync(TempMailbox mailbox, TimeSpan timeout, Action<string>? progress,
+        CancellationToken cancellationToken, ISet<string>? ignoredMessages = null)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            foreach (var message in NewestFirst(await GetMessagesAsync(mailbox, cancellationToken)))
+            {
+                if (ignoredMessages?.Contains(MessageKey(message)) == true) continue;
+                if (!LooksLikeLoginMail(Haystack(message))) continue;
+                ignoredMessages?.Add(MessageKey(message));
+                return message;
+            }
+            progress?.Invoke("等待 pen.dev 登录邮件…");
+            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+        }
+        throw new TimeoutException("等待 pen.dev 登录邮件超时。");
+    }
+
+    private static IEnumerable<TempMailMessage> NewestFirst(IReadOnlyList<TempMailMessage> messages) => messages
+        .Select((value, index) => (value, index))
+        .OrderByDescending(item => item.value.ReceivedAt ?? DateTimeOffset.MinValue)
+        .ThenBy(item => item.index).Select(item => item.value);
+
+    private static string Haystack(TempMailMessage message) => message.Subject + "\n" + message.Sender + "\n" + message.Content;
+
+    private static bool LooksLikeLoginMail(string haystack) =>
+        haystack.Contains("pen.dev", StringComparison.OrdinalIgnoreCase) ||
+        haystack.Contains("pencil", StringComparison.OrdinalIgnoreCase) ||
+        haystack.Contains("verification", StringComparison.OrdinalIgnoreCase) ||
+        haystack.Contains("验证码", StringComparison.OrdinalIgnoreCase) ||
+        haystack.Contains("登录链接", StringComparison.OrdinalIgnoreCase);
+
+    // 登录邮件里的链接：pen.dev 域下 /login、/signup 或 /api/auth 路径且带 magic/token 参数的地址，页脚与退订链接会被排除。
+    internal static string? ExtractLoginLink(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        foreach (Match match in LinkPattern.Matches(WebUtility.HtmlDecode(text)))
+        {
+            string link = match.Value.TrimEnd('.', ',', ';', ')', ']', '>', '"', '\'', '。', '，');
+            if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) continue;
+            if (!uri.Host.Equals("pen.dev", StringComparison.OrdinalIgnoreCase) &&
+                !uri.Host.EndsWith(".pen.dev", StringComparison.OrdinalIgnoreCase)) continue;
+            string path = uri.AbsolutePath.TrimEnd('/').ToLowerInvariant();
+            if (!(path.StartsWith("/login", StringComparison.Ordinal) || path.StartsWith("/signup", StringComparison.Ordinal) ||
+                  path.Contains("/auth", StringComparison.Ordinal))) continue;
+            string query = uri.Query.TrimStart('?');
+            if (query.Contains("magic=", StringComparison.OrdinalIgnoreCase) || query.Contains("token=", StringComparison.OrdinalIgnoreCase) ||
+                query.Contains("code=", StringComparison.OrdinalIgnoreCase))
+                return link;
+        }
+        return null;
+    }
+
+    internal static string? ExtractVerificationCode(TempMailMessage message) => ExtractVerificationCode(Haystack(message));
 
     // 登录邮件同时带登录链接和六位验证码，链接里的长串数字不能当成验证码。
     internal static string? ExtractVerificationCode(string text)

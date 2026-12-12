@@ -74,6 +74,19 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         await EvaluateAsync(SubmitEmailScript(email), cancellationToken);
     }
 
+    // 打开邮件里的登录链接：页面读取 magic 参数完成登录，跳转时必须保留当前设备授权参数。
+    internal async Task OpenLoginLinkAsync(Uri link, CancellationToken cancellationToken)
+    {
+        string marker = Guid.NewGuid().ToString("N");
+        string? target = await EvaluateStringAsync(LoginLinkTargetScript(link.AbsoluteUri), cancellationToken);
+        await EvaluateAsync("window.__penAccountSwitcherLink=" + JsonSerializer.Serialize(marker), cancellationToken);
+        using (var navigate = await CommandAsync("Page.navigate", new { url = target ?? link.AbsoluteUri }, cancellationToken))
+            if (navigate.RootElement.TryGetProperty("error", out var error))
+                throw new InvalidOperationException("Chrome 打开登录链接失败：" + error.GetRawText());
+        await WaitForAsync("window.__penAccountSwitcherLink!==" + JsonSerializer.Serialize(marker), TimeSpan.FromSeconds(20),
+            "登录链接页面加载", cancellationToken);
+    }
+
     // pen.dev 提交邮箱后默认停在「已发送登录链接」页面，验证码输入框只有点击「改为输入验证码」才会渲染。
     internal async Task WaitForCodeAsync(CancellationToken cancellationToken, Action<string>? progress = null)
     {
@@ -132,6 +145,27 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
             await Task.Delay(300, cancellationToken);
         }
         throw new TimeoutException("验证码提交后页面没有继续。" + await PageStatusAsync(cancellationToken));
+    }
+
+    // 打开登录链接后的页面走向：新账号进入资料创建页，已有账号直接进入已登录页面。
+    internal async Task<VerificationCodeResult> WaitForLoginLinkResultAsync(CancellationToken cancellationToken)
+    {
+        DateTimeOffset? profileSeen = null;
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(35);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (await EvaluateBooleanAsync(DeviceAuthorizationReadyScript(), cancellationToken)) return VerificationCodeResult.Accepted;
+            if (await EvaluateBooleanAsync(AccountCreatedScript(), cancellationToken)) return VerificationCodeResult.Accepted;
+            if (await EvaluateBooleanAsync(ProfileRequiredScript(), cancellationToken))
+            {
+                profileSeen ??= DateTimeOffset.UtcNow;
+                if (DateTimeOffset.UtcNow - profileSeen > TimeSpan.FromSeconds(1.2)) return VerificationCodeResult.ProfileRequired;
+            }
+            else profileSeen = null;
+            if (await EvaluateBooleanAsync(LoginLinkRejectedScript(), cancellationToken)) return VerificationCodeResult.Expired;
+            await Task.Delay(300, cancellationToken);
+        }
+        throw new TimeoutException("登录链接打开后页面没有继续。" + await PageStatusAsync(cancellationToken));
     }
 
     internal async Task<bool> ConfirmProfileRequirementAsync(CancellationToken cancellationToken)
@@ -321,6 +355,19 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         "const target=controls.find(x=>{const text=(x.innerText||x.textContent||'').replace(/\\s+/g,' ').trim();return text.length>0&&text.length<=40&&pattern.test(text);});" +
         "if(!target)return false;target.click();return true;})()";
 
+    // 页面用 magic/token 参数识别登录链接；把该参数搬到当前地址上以保留设备授权参数。
+    internal static string LoginLinkTargetScript(string link) =>
+        "(()=>{const link=new URL(" + JsonSerializer.Serialize(link) + ");" +
+        "const key=['magic','token','code','t'].find(name=>link.searchParams.get(name));" +
+        "if(!key)return link.href;" +
+        "const current=new URL(location.href);current.searchParams.set(key,link.searchParams.get(name));return current.href;})()";
+
+    internal static string LoginLinkRejectedScript() =>
+        "(()=>{const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
+        "if(/(verification|login|sign-in)\\s*link.{0,30}(expired|invalid)|(expired|invalid).{0,30}(verification|login|sign-in)\\s*link|登录链接.{0,20}(失效|无效|过期|错误)|(失效|无效|过期).{0,12}登录链接/i.test(text))return true;" +
+        "const email=[...document.querySelectorAll('input')].some(x=>x.getClientRects().length>0&&(x.id==='otp-email'||x.type==='email'||x.autocomplete==='email'));" +
+        "return email&&!new URLSearchParams(location.search).has('magic');})()";
+
     internal static string CodeRejectedScript() =>
         "(()=>{const input=" + CodeSelector + ";if(!input)return false;const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
         "return /(invalid|expired|incorrect).{0,20}code|code.{0,20}(invalid|expired|incorrect)|(无效|失效|过期|错误).{0,12}验证码|验证码.{0,12}(无效|失效|过期|错误)/i.test(text);})()";
@@ -424,6 +471,16 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
                 : details.TryGetProperty("text", out var text) ? text.GetString() ?? details.GetRawText() : details.GetRawText();
             throw new InvalidOperationException("Chrome 页面自动填写失败：" + message);
         }
+    }
+
+    private async Task<string?> EvaluateStringAsync(string expression, CancellationToken cancellationToken)
+    {
+        using var result = await CommandAsync("Runtime.evaluate", new { expression, returnByValue = true }, cancellationToken);
+        var body = result.RootElement.GetProperty("result");
+        if (body.TryGetProperty("exceptionDetails", out var details))
+            throw new InvalidOperationException("Chrome 页面状态读取失败：" + details.GetRawText());
+        var remote = body.GetProperty("result");
+        return remote.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
     private async Task<JsonDocument> EvaluateJsonAsync(string expression, CancellationToken cancellationToken)
