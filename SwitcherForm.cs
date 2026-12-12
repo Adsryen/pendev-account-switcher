@@ -39,7 +39,8 @@ internal sealed class SwitcherForm : Form
     private readonly ProductToggle autoSwitch = new() {
         Text = "MCP 用满自动切换", AccessibleName = "MCP 用满自动切换账号", MinimumSize = new Size(220, 34), Dock = DockStyle.None };
     private readonly ActionButton all = new("账号库", "users"), record = new("记录当前账号", "save"),
-        refreshUsage = new("刷新用量", "refresh"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history");
+        refreshUsage = new("刷新用量", "refresh"), add = new("新建配置", "plus"), back = new("切回上一个", "history"), repair = new("恢复切换", "history"),
+        transfer = new("迁移", "archive");
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 2200 };
     private Catalog? state;
     private bool busy, usageRefreshPending, autoSwitchInProgress;
@@ -94,7 +95,7 @@ internal sealed class SwitcherForm : Form
         subtitle.ForeColor = Look.Muted; status.ForeColor = Look.Muted; feedback.ForeColor = Look.Muted;
         status.TextAlign = ContentAlignment.MiddleRight; search.Font = Look.Font(10); search.BackColor = Color.White;
         rail.Controls.AddRange([brand, build, railTitle, all, gateway, mcp, registration, settings, currentCaption, current, back]);
-        main.Controls.AddRange([title, subtitle, refreshUsage, record, bar, section, autoSwitch, add, cards, feedback, status, repair]);
+        main.Controls.AddRange([title, subtitle, refreshUsage, record, bar, section, autoSwitch, add, transfer, cards, feedback, status, repair]);
         shortcut.Text = "Ctrl + F"; shortcut.ForeColor = Look.Muted; shortcut.BackColor = Color.White;
         searchHint.Text = "搜索"; searchHint.ForeColor = Look.Muted; searchHint.BackColor = Color.White;
         shortcut.Click += (_, _) => search.Focus(); searchHint.Click += (_, _) => search.Focus();
@@ -113,6 +114,7 @@ internal sealed class SwitcherForm : Form
         search.GotFocus += (_,_) => bar.Invalidate();
         search.LostFocus += (_,_) => bar.Invalidate();
         add.Click += (_, _) => EditName(null); record.Click += (_, _) => Record(); refreshUsage.Click += (_, _) => RefreshAllUsage();
+        transfer.Click += (_, _) => ShowTransfer(null);
         autoSwitch.Checked = AccountPoolSettings.Load(this.accountPoolSettingsFile).AutoSwitchWhenExhausted;
         autoSwitch.CheckedChanged += (_, _) => UpdateAutoSwitch();
         back.Click += async (_, _) => await SwitchSelected(state?.Previous);
@@ -286,9 +288,10 @@ internal sealed class SwitcherForm : Form
         title.Bounds = main.R(pad, 18, inner - 264, 46); subtitle.Bounds = main.R(pad, 67, inner, 23);
         refreshUsage.Bounds = main.R(mw - pad - 258, 28, 111, 38);
         record.Bounds = main.R(mw - pad - 139, 28, 139, 38);
-        bar.Bounds = main.R(pad, 112, inner - 125, 40);
+        bar.Bounds = main.R(pad, 112, inner - 236, 40);
         search.SetBounds(bar.U(83), Math.Max(1, (bar.Height - search.PreferredHeight) / 2), Math.Max(1, bar.Width - bar.U(150)), search.PreferredHeight);
         searchHint.Bounds = bar.R(42, 2, 37, 36); shortcut.Bounds = bar.R(bar.LogicalWidth() - 55, 2, 48, 36);
+        transfer.Bounds = main.R(mw - pad - 225, 112, 100, 40);
         add.Bounds = repair.Bounds = main.R(mw - pad - 114, 112, 114, 40);
         section.Bounds = main.R(pad, 170, Math.Max(1, inner - 230), 30);
         autoSwitch.Bounds = main.R(mw - pad - 220, 168, 220, 34);
@@ -596,10 +599,24 @@ internal sealed class SwitcherForm : Form
     {
         bool ready = state != null && state.Pending == null && !busy;
         cards.Enabled = ready; record.Enabled = ready; refreshUsage.Enabled = ready && !usageRefreshPending; add.Enabled = ready; back.Enabled = ready && state?.Previous != null;
+        transfer.Enabled = ready;
         repair.Visible = state?.Pending != null; add.Visible = !repair.Visible; repair.Enabled = !busy;
         if (!busy) status.Text = running() ? "●  Pen 正在运行" : "○  Pen 已关闭";
     }
     private void ShowFailure(Exception e) { feedback.ForeColor = Appearance.Ink(Color.Firebrick); feedback.Text = e.Message; }
+    private void ShowTransfer(Slot? slot, IWin32Window? owner = null)
+    {
+        try
+        {
+            Slot? selected = null;
+            if (slot != null) selected = store.Read().Slots.SingleOrDefault(item => item.Id == slot.Id) ?? throw new ArgumentException("账号不存在。");
+            using var dialog = new TransferDialog(store, selected, Reload);
+            dialog.ShowDialog(owner ?? this);
+        }
+        catch (Exception e) { ShowFailure(e); }
+        finally { Reload(); }
+    }
+
     private void Record()
     {
         try { store.RecordCurrent(); search.Clear(); Navigate(View.Accounts); Reload(); feedback.ForeColor = Appearance.Ink(Look.Green); feedback.Text = "已保存当前账号的登录会话。"; }
@@ -626,12 +643,12 @@ internal sealed class SwitcherForm : Form
         var box = new ProductTextBox { Text = slot?.Name ?? "", MaxLength = 48, AccessibleName = "配置名称" };
         var frame = new InputFrame(box) { Bounds = new(15, 39, 364, 42) };
         card.Controls.AddRange([label, frame]);
-        var yes = new ActionButton("保存", "check") { Fill = Look.Purple, Ink = Color.White, Stroke = null, DialogResult = DialogResult.OK, Bounds = new(316, 194, 96, 36) };
-        var no = new ActionButton("取消") { DialogResult = DialogResult.Cancel, Bounds = new(220, 194, 88, 36) };
+        var yes = new ActionButton("保存", "check") { Fill = Look.Purple, Ink = Color.White, Stroke = null, DialogResult = DialogResult.OK, Bounds = new(338, 194, 84, 36) };
+        var no = new ActionButton("取消") { DialogResult = DialogResult.Cancel, Bounds = new(250, 194, 80, 36) };
         dialog.Controls.AddRange([heading, description, card, yes, no]); dialog.AcceptButton = yes; dialog.CancelButton = no; dialog.Shown += (_, _) => { box.Select(); box.SelectAll(); };
         if (slot != null)
         {
-            var keys = new ActionButton("账号凭据", "open") { Bounds = new(18, 194, 126, 36) };
+            var keys = new ActionButton("账号凭据", "open") { Bounds = new(18, 194, 118, 36) };
             keys.Click += (_, _) => {
                 try {
                     var selected = store.Read().Slots.Single(s => s.Id == slot.Id);
@@ -639,6 +656,9 @@ internal sealed class SwitcherForm : Form
                     editor.ShowDialog(dialog);
                 } catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "账号凭据"); }
             };
+            var export = new ActionButton("导出账号", "archive") { Bounds = new(142, 194, 96, 36) };
+            export.Click += (_, _) => ShowTransfer(slot, dialog);
+            dialog.Controls.Add(export);
             dialog.Controls.Add(keys);
         }
         dialog.Shown += (_, _) => Appearance.Apply(dialog);

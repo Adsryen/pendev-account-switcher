@@ -23,6 +23,11 @@ internal static class Fixture
         try { action(); } catch (T) { return; }
         throw new InvalidDataException(description);
     }
+    private static bool ArchiveImportRejects(ProfileStore store, byte[] content, string? passphrase)
+    {
+        try { AccountArchive.Import(store, content, passphrase); return false; }
+        catch (InvalidDataException) { return true; }
+    }
     internal static int Run(string report)
     {
         if (File.Exists(report)) return 2;
@@ -684,6 +689,24 @@ internal static class Fixture
             Check(File.ReadAllText(Path.Combine(runningRoot, Modern)) == A && runningStore.Read().Active == Guid.Empty && queued.Snapshot != null &&
                 ProfileStore.ReadLoginPassword(queued) == "QueuedPass2468", "running import preserves live session");
             logs.Add("PASS imported sessions keep plaintext passwords and preserve a running Pen session");
+
+            var archiveRoot = temp.CreateSubdirectory("archive-source").FullName;
+            File.WriteAllText(Path.Combine(archiveRoot, Modern), A);
+            var archiveStore = new ProfileStore(archiveRoot, () => false);
+            archiveStore.RecordCurrent();
+            var archived = archiveStore.Read().Slots.Single(slot => slot.Email == "a@example.invalid");
+            archiveStore.SetDeveloperKey(archived.Id, "PEN_KEY_FIXTURE_1234", "Fixture Org");
+            var portable = AccountArchive.Export(archiveStore, null, null);
+            var archiveTarget = new ProfileStore(temp.CreateSubdirectory("archive-target").FullName, () => false);
+            var landed = AccountArchive.Import(archiveTarget, portable.Content, null);
+            var sealedFile = AccountArchive.Export(archiveStore, [archived.Id], "kite-passphrase");
+            var reimported = AccountArchive.Import(archiveTarget, sealedFile.Content, "kite-passphrase");
+            var restored = archiveTarget.Read().Slots.Single(slot => slot.Email == "a@example.invalid");
+            Check(portable.Slots == 1 && portable.KeysDropped && landed.Added == 1 && landed.Updated == 0 &&
+                ArchiveImportRejects(archiveTarget, sealedFile.Content, null) && reimported.Updated == 1 &&
+                restored.ProtectedKey == null && archiveTarget.ReadSessionCredential(restored.Id)?.Token == "fixture-a",
+                "account archive export and import");
+            logs.Add("PASS account archive exports portable slots and merges them back by email");
             logs.Add("RESULT PASS");
             return 0;
         }
