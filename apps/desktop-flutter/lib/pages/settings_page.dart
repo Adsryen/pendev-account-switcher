@@ -390,9 +390,9 @@ class _SettingsPageState extends State<SettingsPage> {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Text(AppState.version, style: T.monoText(p.text, size: 12.5, weight: FontWeight.w700)),
+                Text(state.displayVersion, style: T.monoText(p.text, size: 12.5, weight: FontWeight.w700)),
                 const SizedBox(width: 10),
-                Text('构建号 ${AppState.build} · Windows x64 自包含 · Flutter 客户端', style: T.small(p.textSub)),
+                Text('Windows x64 自包含 · Flutter 客户端 · 本地服务 v${state.serviceVersion ?? '未连接'}', style: T.small(p.textSub)),
               ],
             ),
           ],
@@ -410,7 +410,7 @@ class _SettingsPageState extends State<SettingsPage> {
       children: <Widget>[
         TechSectionCard(
           title: '版本更新',
-          tag: '${AppState.version} · ${AppState.build}',
+          tag: state.displayVersion,
           children: <Widget>[
             Text(
               _checked ? '当前已是最新版本。' : '通过 GitHub Releases 检查稳定版本。',
