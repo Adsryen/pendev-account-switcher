@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([string]$Tag, [string]$OutputDirectory, [switch]$CreatePortableZip)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -63,6 +63,10 @@ try {
     $report = Join-Path $work 'self-test.txt'
     $process = Start-Process -FilePath $exe -ArgumentList "--self-test `"$report`"" -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Tail 1) -ne 'RESULT PASS') { throw "Release self-test failed. See $report" }
+    # 同步自检在本机回环上跑完整链路（上传/下载/重命名/冲突/口令加密），不依赖任何外部服务器。
+    $syncReport = Join-Path $work 'sync-check.txt'
+    $syncProcess = Start-Process -FilePath $exe -ArgumentList "--sync-check `"$syncReport`"" -WindowStyle Hidden -Wait -PassThru
+    if ($syncProcess.ExitCode -ne 0) { throw "Release sync check failed. See $syncReport" }
     $msi = Join-Path $work "$stem-setup.msi"
     dotnet tool run wix -- build packaging/Installer.wxs -arch x64 -d "Version=$version" -d "PublishDir=$publish" -intermediateFolder (Join-Path $work 'wix') -pdbtype none -o $msi
     Confirm-Exit 'MSI build'

@@ -13,6 +13,7 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--page-timing") return PageTiming.Run(args[1]);
         if (args.Length == 2 && args[0] == "--layout-check") return LayoutCheck.Run(args[1]);
         if (args.Length == 2 && args[0] == "--warmup-check") return WarmupCheck.Run(args[1]);
+        if (args.Length == 2 && args[0] == "--sync-check") return SyncCheck.Run(args[1]);
         try
         {
             using var instance = new Mutex(false, @"Local\PenDev.AccountSwitcher.UI.v1");
