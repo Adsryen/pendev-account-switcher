@@ -8,6 +8,35 @@ internal static class Program
     private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        // 本地服务模式：只跑 loopback HTTP API，不开窗口，供 Flutter 前端调用。
+        if (args.Length >= 1 && args[0] == "--serve")
+        {
+            int port = args.Length >= 2 && int.TryParse(args[1], out int parsed) ? parsed : PenService.DefaultPort;
+            return PenService.RunAsync(port);
+        }
+        // 联调用的临时 WebDAV 夹具：把 127.0.0.1 上的临时目录当远端，
+        // 只用于验证同步链路，不接触任何真实服务器。
+        if (args.Length >= 1 && args[0] == "--dav-fixture") return DavFixture.Run();
+        // 默认入口：装了 Flutter 前端就转过去，旧界面收在 --legacy-ui 后面。
+        // 安装包里前端在 ui 子目录，便携包里和本 exe 同层，两处都找。
+        if (!(args.Length >= 1 && args[0] == "--legacy-ui"))
+        {
+            string baseDir = AppContext.BaseDirectory;
+            foreach (string candidate in new[] { Path.Combine(baseDir, "pen_accounts.exe"), Path.Combine(baseDir, "ui", "pen_accounts.exe") })
+            {
+                if (!File.Exists(candidate)) continue;
+                try
+                {
+                    Process.Start(new ProcessStartInfo(candidate) { WorkingDirectory = Path.GetDirectoryName(candidate)!, UseShellExecute = true });
+                    return 0;
+                }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+                {
+                    // 前端起不来就继续走下面的旧界面。
+                }
+                break;
+            }
+        }
         if (args.Length == 2 && args[0] == "--self-test") return Fixture.Run(args[1]);
         if (args.Length == 4 && args[0] == "--gateway-check") return GatewayCheck.Run(int.Parse(args[1]), int.Parse(args[2]), args[3]);
         if (args.Length == 2 && args[0] == "--page-timing") return PageTiming.Run(args[1]);
