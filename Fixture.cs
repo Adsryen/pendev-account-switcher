@@ -267,6 +267,9 @@ internal static class Fixture
             };
             Check(SwitcherForm.IsExhausted(poolUsage[poolState.Active]) && SwitcherForm.SelectPoolTarget(poolState, poolUsage) == uiB.Id,
                 "account pool target selection");
+            Check(!SwitcherForm.HasQuota(poolUsage[poolState.Active]) && SwitcherForm.HasQuota(poolUsage[uiB.Id]) &&
+                SwitcherForm.HasQuota(new(McpUsageState.Unlimited, 9, null)) && !SwitcherForm.HasQuota(new(McpUsageState.Failed, 0, null)),
+                "account pool quota detection");
             AccountPoolSettings.Save(new(true), uiPoolFile);
             int poolLaunches = 0;
             using (var poolForm = new SwitcherForm(uiStore, () => false, () => poolLaunches++, closePen: () => Task.FromResult(true),

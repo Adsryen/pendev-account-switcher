@@ -45,6 +45,7 @@ internal sealed class SwitcherForm : Form
     private Catalog? state;
     private bool busy, usageRefreshPending, autoSwitchInProgress;
     private Guid? autoSwitchAttemptedFor;
+    private string? poolSignature;
     private readonly McpUsageClient mcpUsageClient;
     private readonly bool ownsMcpUsageClient;
     private readonly Func<Guid, CancellationToken, Task<McpUsageDisplay>> usageLoader;
@@ -485,6 +486,8 @@ internal sealed class SwitcherForm : Form
         void Apply()
         {
             usageLoading.Remove(account); usage[account] = result; usageUpdated[account] = DateTimeOffset.UtcNow;
+            // 又出现有额度的账号（例如刚注册完、或周期重置）：允许自动切换再扫一遍号池。
+            if (HasQuota(result)) autoSwitchAttemptedFor = null;
             deck.Controls.OfType<AccountCard>().FirstOrDefault(card => card.Account.Id == account)?.SetUsage(result);
             if (usageRefreshPending && usageLoading.Count == 0)
             {
@@ -537,7 +540,13 @@ internal sealed class SwitcherForm : Form
         }
         bool waiting = state.Slots.Any(slot => slot.Id != state.Active &&
             (!usage.TryGetValue(slot.Id, out var candidate) || candidate.State == McpUsageState.Loading));
-        if (waiting) return;
+        if (waiting)
+        {
+            // 用量还在读（刚注册的账号也会走这里）：别停在「暂无可用账号」上。
+            feedback.ForeColor = Look.Muted;
+            feedback.Text = "号池里有账号正在读取 MCP 用量，读完后会自动切换。";
+            return;
+        }
         autoSwitchAttemptedFor = active.Id;
         feedback.ForeColor = Appearance.Ink(Color.FromArgb(178, 82, 64));
         feedback.Text = "当前账号 MCP 天数已用满，号池中暂无可用账号。";
@@ -573,15 +582,18 @@ internal sealed class SwitcherForm : Form
     internal static bool IsExhausted(McpUsageDisplay value) =>
         value.State == McpUsageState.Available && value.Limit is int limit && value.Used >= limit;
 
+    /// <summary>这个账号还有额度（无限量，或活跃日没到上限）。</summary>
+    internal static bool HasQuota(McpUsageDisplay value) =>
+        value.State == McpUsageState.Unlimited ||
+        value.State == McpUsageState.Available && value.Limit is int limit && value.Used < limit;
+
     internal static Guid? SelectPoolTarget(Catalog state, IReadOnlyDictionary<Guid, McpUsageDisplay> usage)
     {
         int activeIndex = state.Slots.FindIndex(slot => slot.Id == state.Active);
         for (int offset = 1; offset < state.Slots.Count; offset++)
         {
             var slot = state.Slots[(activeIndex + offset) % state.Slots.Count];
-            if (!usage.TryGetValue(slot.Id, out var value)) continue;
-            if (value.State == McpUsageState.Unlimited || value.State == McpUsageState.Available && value.Limit is int limit && value.Used < limit)
-                return slot.Id;
+            if (usage.TryGetValue(slot.Id, out var value) && HasQuota(value)) return slot.Id;
         }
         return null;
     }
@@ -590,7 +602,15 @@ internal sealed class SwitcherForm : Form
     {
         try
         {
-            state = store.Read(); usageRevision++; usageRefreshPending = false; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); cardsDirty = true; RenderCards();
+            state = store.Read();
+            // 号池成员变了（新建、注册、导入、删除）就重新扫一遍，别让上一次「暂无可用账号」的结论一直卡着。
+            string signature = string.Join(",", state.Slots.Select(slot => slot.Id));
+            if (!string.Equals(signature, poolSignature, StringComparison.Ordinal))
+            {
+                poolSignature = signature;
+                autoSwitchAttemptedFor = null;
+            }
+            usageRevision++; usageRefreshPending = false; usage.Clear(); usageUpdated.Clear(); usageLoading.Clear(); cardsDirty = true; RenderCards();
         }
         catch (Exception e) { state = null; current.Text = "读取失败"; RenderCards(); ShowFailure(e); }
         UpdateState();
