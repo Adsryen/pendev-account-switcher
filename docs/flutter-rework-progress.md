@@ -310,6 +310,15 @@ V1 用的是文字徽标（`运行中`），在 72px 图标栏里放不下，会
 | 科技版 / 浅色对照画板 | 英文装饰（ACCOUNTS、SYNC、NEW、PEN CLOSED、NOW 等）改成中文 |
 | 导航运行角标 | 模拟网关、MCP 代理、注册批次运行时各亮一颗 |
 
+## 关窗收进托盘
+
+点右上角的叉不再退出：`windows/runner/tray_icon.cpp` 拦下 WM_CLOSE 只把窗口 `SW_HIDE`，
+进程与本地服务继续跑；托盘图标左键唤回窗口，右键菜单「显示主窗口 / 退出」，退出时才移除图标并销毁窗口。
+
+- 托盘图标复用应用图标（`IDI_APP_ICON`），不额外带图片资源
+- 单实例用命名互斥体 `Local\PenAccounts.UI.v1` 判断，按窗口标题唤回——Flutter 的窗口类名是所有 Flutter 应用共用的，按类名找会误伤别的程序
+- 中途试过 `tray_manager` / `window_manager`：前者在 `NOMINMAX` 下把 GDI+ 编译搞崩，两者都要求开启 Windows 开发者模式（插件符号链接），所以最终改成 runner 里原生实现，零依赖
+
 ## 待办（按顺序）
 
 1. ~~网关 / MCP 的真实启停~~ —— 已完成。

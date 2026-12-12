@@ -8,6 +8,7 @@ import 'theme/app_theme.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  // 关窗收进托盘由 Windows runner 原生处理，Dart 侧不用参与。
   runApp(PenAccountsApp(startArgs: args));
 }
 

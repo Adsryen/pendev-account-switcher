@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include "resource.h"
+#include "tray_icon.h"
 
 namespace {
 
@@ -178,6 +179,12 @@ Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
+  // Closing the window only hides it; the tray menu Quit item reaches WM_DESTROY.
+  LRESULT tray_result = 0;
+  if (TrayIcon::HandleMessage(hwnd, message, wparam, lparam, &tray_result)) {
+    return tray_result;
+  }
+
   switch (message) {
     case WM_DESTROY:
       window_handle_ = nullptr;

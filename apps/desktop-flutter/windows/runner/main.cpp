@@ -5,6 +5,7 @@
 #include <flutter/flutter_view_controller.h>
 
 #include "flutter_window.h"
+#include "tray_icon.h"
 #include "utils.h"
 
 #pragma comment(lib, "dwmapi.lib")
@@ -22,6 +23,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+
+  // Single instance: the exe may be launched again while the app sits in the
+  // tray. A named mutex identifies "us" because the Flutter window class is
+  // shared by every Flutter app on the machine.
+  HANDLE instance_mutex =
+      ::CreateMutexW(nullptr, FALSE, L"Local\\PenAccounts.UI.v1");
+  bool already_running =
+      instance_mutex != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS;
+  if (already_running) {
+    // Find our window by title, not by class, and bring it back from the tray.
+    HWND existing = ::FindWindowW(nullptr, L"Pen \u8D26\u53F7\u5207\u6362\u5668");
+    if (existing != nullptr) {
+      ::ShowWindow(existing, SW_SHOW);
+      ::ShowWindow(existing, SW_RESTORE);
+      ::SetForegroundWindow(existing);
+      return EXIT_SUCCESS;
+    }
+  }
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
@@ -42,6 +61,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (handle != nullptr) {
     BOOL dark_title = TRUE;
     ::DwmSetWindowAttribute(handle, 20, &dark_title, sizeof(dark_title));
+    // Tray icon stays alive after the window is hidden by WM_CLOSE.
+    TrayIcon::Install(handle);
   }
   window.SetQuitOnClose(true);
 
