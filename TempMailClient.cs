@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -74,6 +75,10 @@ internal static class TempMailHttp
 internal sealed class TempMailClient
 {
     private static readonly Regex CodePattern = new(@"(?<!\d)\d{6}(?!\d)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex LabeledCodePattern = new(@"(?:code|验证码|verification)[^0-9]{0,32}(?<!\d)(\d{6})(?!\d)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex SpacedCodePattern = new(@"(?<!\d)(\d{3})[\s\u00a0-](\d{3})(?!\d)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex LinkPattern = new(@"https?://[^\s""'<>)]+", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private readonly HttpClient http;
     private readonly RegistrationConfig config;
 
@@ -173,7 +178,19 @@ internal sealed class TempMailClient
         throw new TimeoutException("等待邮箱验证码超时。");
     }
 
-    internal static string? ExtractVerificationCode(string text) => CodePattern.Match(text) is { Success: true } match ? match.Value : null;
+    // 登录邮件同时带登录链接和六位验证码，链接里的长串数字不能当成验证码。
+    internal static string? ExtractVerificationCode(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string plain = WebUtility.HtmlDecode(text);
+        var labeled = LabeledCodePattern.Match(plain);
+        if (labeled.Success) return labeled.Groups[1].Value;
+        string body = LinkPattern.Replace(plain, " ");
+        var direct = CodePattern.Match(body);
+        if (direct.Success) return direct.Value;
+        var spaced = SpacedCodePattern.Match(body);
+        return spaced.Success ? spaced.Groups[1].Value + spaced.Groups[2].Value : null;
+    }
 
     internal static string MessageKey(TempMailMessage message)
     {

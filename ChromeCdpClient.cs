@@ -74,14 +74,24 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
         await EvaluateAsync(SubmitEmailScript(email), cancellationToken);
     }
 
-    internal async Task WaitForCodeAsync(CancellationToken cancellationToken)
+    // pen.dev 提交邮箱后默认停在「已发送登录链接」页面，验证码输入框只有点击「改为输入验证码」才会渲染。
+    internal async Task WaitForCodeAsync(CancellationToken cancellationToken, Action<string>? progress = null)
     {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(50);
-        var retryAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-        bool retried = false;
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(70);
+        var retryAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(6);
+        DateTimeOffset? switchedAt = null;
+        bool retried = false, announced = false;
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (await EvaluateBooleanAsync(CodeSelector, cancellationToken)) return;
+            if ((switchedAt == null || DateTimeOffset.UtcNow - switchedAt > TimeSpan.FromSeconds(3)) &&
+                await EvaluateBooleanAsync(CodeEntrySwitchScript(), cancellationToken))
+            {
+                switchedAt = DateTimeOffset.UtcNow;
+                if (!announced) { announced = true; progress?.Invoke("登录页默认发送登录链接，已点击改为输入验证码。"); }
+                await Task.Delay(400, cancellationToken);
+                continue;
+            }
             if (!retried && pendingEmail != null && DateTimeOffset.UtcNow >= retryAt &&
                 await EvaluateBooleanAsync(EmailSelector, cancellationToken))
             {
@@ -145,10 +155,14 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
 
     internal async Task RequestNewCodeAsync(CancellationToken cancellationToken)
     {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(45);
+        // 页面重新发送按钮带 60 秒倒计时，倒计时结束后才会出现，因此需要等满一轮。
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(75);
+        DateTimeOffset? switchedAt = null;
         while (DateTimeOffset.UtcNow < deadline)
         {
             if (await EvaluateBooleanAsync(ResendCodeScript(), cancellationToken)) return;
+            if ((switchedAt == null || DateTimeOffset.UtcNow - switchedAt > TimeSpan.FromSeconds(3)) &&
+                await EvaluateBooleanAsync(CodeEntrySwitchScript(), cancellationToken)) switchedAt = DateTimeOffset.UtcNow;
             await Task.Delay(500, cancellationToken);
         }
         throw new TimeoutException("验证码已失效，Chrome 页面没有提供可用的重新获取按钮。" + await PageStatusAsync(cancellationToken));
@@ -282,15 +296,34 @@ internal sealed class ChromeCdpClient : IAsyncDisposable
     internal static string CodeScript(string code)
     {
         string quoted = JsonSerializer.Serialize(code);
-        return "(async() => { const code=" + quoted + "; const singles=[...document.querySelectorAll('input[maxlength=\"1\"]')];" +
-            "if(singles.length>=6){singles.slice(0,6).forEach((input,i)=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(input,code[i]);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}); await new Promise(resolve=>setTimeout(resolve,120)); singles[5].closest('form')?.requestSubmit(); return true;}" +
+        return "(async() => { const code=" + quoted + "; const visible=x=>x.getClientRects().length>0&&!x.disabled;" +
+            "const codeInput=()=>document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"], input[inputmode=\"numeric\"], input[maxlength=\"1\"]');" +
+            "const submit=(anchor)=>{const scope=anchor?.closest?.('form')||document;" +
+            "const buttons=[...scope.querySelectorAll('button,input[type=submit],[role=button]')];const enabled=buttons.filter(visible);" +
+            "const text=x=>(x.innerText||x.value||x.textContent||'').trim();" +
+            "const target=enabled.find(x=>x.type==='submit')||enabled.find(x=>/^(verify|continue|sign in|next|验证|验证并登录|继续|登录)$/i.test(text(x)));" +
+            "if(target){target.click();return true;} if(buttons.length===0&&scope.requestSubmit){scope.requestSubmit();return true;} return false;};" +
+            "const settle=async()=>{await new Promise(resolve=>setTimeout(resolve,900));if(!codeInput())return 'advanced';" +
+            "const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
+            "if(/(invalid|expired|incorrect).{0,20}code|code.{0,20}(invalid|expired|incorrect)|(无效|失效|过期|错误).{0,12}验证码|验证码.{0,12}(无效|失效|过期|错误)/i.test(text))return 'rejected';return 'pending';};" +
+            "const singles=[...document.querySelectorAll('input[maxlength=\"1\"]')].filter(visible);" +
+            "if(singles.length>=6){singles.slice(0,6).forEach((input,i)=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(input,code[i]);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});" +
+            "if(await settle()==='pending')submit(singles[5]);return true;}" +
             InputSetter("document.querySelector('#otp-code, input[autocomplete=\"one-time-code\"], input[inputmode=\"numeric\"]')", code) +
-            "await new Promise(resolve=>setTimeout(resolve,120)); input.closest('form')?.requestSubmit(); return true; })()";
+            "if(await settle()==='pending')submit(input);return true;})()";
     }
+
+    // 发送登录链接的页面只提供「改为输入验证码」入口，点击后才渲染验证码输入框。
+    internal static string CodeEntrySwitchScript() =>
+        "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled;" +
+        "const pattern=/(改为输入验证码|输入验证码|使用验证码|改用验证码|enter the code|enter a code|use the code|code instead)/i;" +
+        "const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +
+        "const target=controls.find(x=>{const text=(x.innerText||x.textContent||'').replace(/\\s+/g,' ').trim();return text.length>0&&text.length<=40&&pattern.test(text);});" +
+        "if(!target)return false;target.click();return true;})()";
 
     internal static string CodeRejectedScript() =>
         "(()=>{const input=" + CodeSelector + ";if(!input)return false;const text=(document.body?.innerText||'').replace(/\\s+/g,' ');" +
-        "return /(invalid|expired|incorrect).{0,20}code|code.{0,20}(invalid|expired|incorrect)|验证码.{0,12}(无效|失效|过期|错误)|无效或已过期/i.test(text);})()";
+        "return /(invalid|expired|incorrect).{0,20}code|code.{0,20}(invalid|expired|incorrect)|(无效|失效|过期|错误).{0,12}验证码|验证码.{0,12}(无效|失效|过期|错误)/i.test(text);})()";
 
     internal static string ResendCodeScript() =>
         "(()=>{const visible=x=>x.getClientRects().length>0&&!x.disabled;const controls=[...document.querySelectorAll('button,a,[role=button]')].filter(visible);" +

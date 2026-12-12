@@ -211,8 +211,8 @@ internal sealed class RegistrationPage : WorkspacePage
             var knownMessages = (await mail.GetMessagesAsync(mailbox, cancellationToken))
                 .Select(TempMailClient.MessageKey).ToHashSet(StringComparer.Ordinal);
             await chrome.SubmitEmailAsync(mailbox.Address, cancellationToken);
-            Progress("正在确认验证码页面");
-            await chrome.WaitForCodeAsync(cancellationToken);
+            Progress("正在切换到验证码输入");
+            await chrome.WaitForCodeAsync(cancellationToken, Progress);
             VerificationCodeResult codeResult = VerificationCodeResult.Expired;
             for (int attempt = 1; attempt <= 3 && codeResult == VerificationCodeResult.Expired; attempt++)
             {
@@ -224,7 +224,7 @@ internal sealed class RegistrationPage : WorkspacePage
                 codeResult = await chrome.WaitForCodeResultAsync(cancellationToken);
                 if (codeResult == VerificationCodeResult.Expired && attempt < 3)
                 {
-                    Progress("验证码已失效，正在请求新的验证码");
+                    Progress("验证码已失效，等待页面允许重新发送验证码");
                     await chrome.RequestNewCodeAsync(cancellationToken);
                 }
             }

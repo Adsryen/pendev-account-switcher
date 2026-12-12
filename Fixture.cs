@@ -622,13 +622,18 @@ internal static class Fixture
                 ChromeCdpClient.LaunchArguments(new Uri("https://www.pen.dev/login/device"), "fixture-profile", true).Contains("--headless=new") &&
                 !ChromeCdpClient.LaunchArguments(new Uri("https://www.pen.dev/login/device"), "fixture-profile", false).Contains("--headless=new") &&
                 ChromeCdpClient.CodeScript("482731").Contains("maxlength") && ChromeCdpClient.CodeScript("482731").Contains("482731") &&
-                ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
+                ChromeCdpClient.CodeEntrySwitchScript().Contains("改为输入验证码") && ChromeCdpClient.CodeEntrySwitchScript().Contains("code instead") &&
+                ChromeCdpClient.CodeScript("482731").Contains("pending") && ChromeCdpClient.CodeRejectedScript().Contains("expired") && ChromeCdpClient.ResendCodeScript().Contains("重新获取") &&
                 ChromeCdpClient.ProfileRequiredScript().Contains("getClientRects") && ChromeCdpClient.DeviceAuthorizationReadyScript().Contains("/login/device") &&
                 ChromeCdpClient.AccountCreatedScript().Contains("pen\\.dev") && ChromeCdpClient.AccountCreatedScript().Contains("欢迎") &&
                 ChromeCdpClient.ProfileFocusScript(false).Contains("InputEvent") && ChromeCdpClient.ProfileFocusScript(true).Contains("new-password") &&
                 ChromeCdpClient.ProfileFieldValueScript(false, "Pen User").Contains("Pen User") &&
                 ChromeCdpClient.ProfileSubmitScript("Pen User", "FixturePass2468").Contains("创建账号") &&
                 ChromeCdpClient.ProfileSubmitScript("Pen User", "FixturePass2468").Contains("FixturePass2468"), "Chrome scripts");
+            Check(TempMailClient.ExtractVerificationCode("Open https://www.pen.dev/api/auth/verify?token=ab123456cd&code=482731 to continue.") == "482731" &&
+                TempMailClient.ExtractVerificationCode("Open https://www.pen.dev/login?token=ab123456cd to continue.") == null &&
+                TempMailClient.ExtractVerificationCode("We sent a sign-in link and a 6-digit code to pen@example.invalid.\n验证码：482 731") == "482731" &&
+                TempMailClient.ExtractVerificationCode("Your verification code is 593842") == "593842", "verification code extraction ignores sign-in links");
             var generatedPassword = RegistrationPage.GeneratePassword();
             var generatedName = RegistrationPage.GenerateDisplayName();
             Check(generatedPassword.Length == 18 && generatedPassword.Any(char.IsUpper) && generatedPassword.Any(char.IsLower) && generatedPassword.Any(char.IsDigit) &&
