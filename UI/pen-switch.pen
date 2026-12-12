@@ -258,7 +258,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -3057,7 +3057,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -6016,7 +6016,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -6719,7 +6719,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -9578,7 +9578,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -11207,7 +11207,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -12966,7 +12966,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -14614,7 +14614,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -16596,7 +16596,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -18590,7 +18590,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -20707,7 +20707,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -22407,7 +22407,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -24106,7 +24106,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -25928,7 +25928,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -26515,7 +26515,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 12.5,
                                   "fontWeight": "700",
-                                  "content": "v0.1.0"
+                                  "content": "v0.1.1"
                                 },
                                 {
                                   "type": "text",
@@ -26791,7 +26791,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -28276,7 +28276,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 10,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
@@ -28520,7 +28520,7 @@
                                   "fontFamily": "$m-mono",
                                   "fontSize": 10,
                                   "fontWeight": "normal",
-                                  "content": "v0.1.0 · 构建号 r21"
+                                  "content": "v0.1.1 · 构建号 r24"
                                 }
                               ]
                             },
@@ -36622,7 +36622,7 @@
                   "fontFamily": "$m-mono",
                   "fontSize": 9,
                   "fontWeight": "normal",
-                  "content": "v0.1.0"
+                  "content": "v0.1.1"
                 }
               ]
             },
