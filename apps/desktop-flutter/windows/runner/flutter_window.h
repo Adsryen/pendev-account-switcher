@@ -2,7 +2,10 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
+#include <flutter/standard_method_codec.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -22,12 +25,18 @@ class FlutterWindow : public Win32Window {
   LRESULT MessageHandler(HWND window, UINT const message, WPARAM const wparam,
                          LPARAM const lparam) noexcept override;
 
+  // Hands a tray menu pick to Dart; also restores the window.
+  void SendSwitchToDart(HWND window, const std::wstring& account_id);
+
  private:
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Dart <-> native bridge for tray content and quick account switching.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> tray_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

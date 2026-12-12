@@ -1,6 +1,11 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <string>
+#include <vector>
+
+#include "tray_icon.h"
+#include "utils.h"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -36,7 +41,99 @@ bool FlutterWindow::OnCreate() {
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
 
+  // Tray bridge: Dart pushes tooltip + account list, native pushes back the
+  // account the user picked from the tray menu.
+  tray_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "pen_accounts/tray",
+          &flutter::StandardMethodCodec::GetInstance());
+  tray_channel_->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+             result) {
+        if (call.method_name() != "update") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* arguments =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (arguments == nullptr) {
+          result->Success();
+          return;
+        }
+
+        std::wstring tooltip;
+        std::vector<TrayIcon::AccountItem> accounts;
+        auto tooltip_it = arguments->find(flutter::EncodableValue("tooltip"));
+        if (tooltip_it != arguments->end()) {
+          if (const auto* value =
+                  std::get_if<std::string>(&tooltip_it->second)) {
+            tooltip = Utf16FromUtf8(*value);
+          }
+        }
+        auto accounts_it = arguments->find(flutter::EncodableValue("accounts"));
+        if (accounts_it != arguments->end()) {
+          if (const auto* list =
+                  std::get_if<flutter::EncodableList>(&accounts_it->second)) {
+            for (const auto& entry : *list) {
+              const auto* map = std::get_if<flutter::EncodableMap>(&entry);
+              if (map == nullptr) {
+                continue;
+              }
+              TrayIcon::AccountItem item;
+              auto id_it = map->find(flutter::EncodableValue("id"));
+              if (id_it != map->end()) {
+                if (const auto* id = std::get_if<std::string>(&id_it->second)) {
+                  item.id = Utf16FromUtf8(*id);
+                }
+              }
+              auto label_it = map->find(flutter::EncodableValue("label"));
+              if (label_it != map->end()) {
+                if (const auto* label =
+                        std::get_if<std::string>(&label_it->second)) {
+                  item.label = Utf16FromUtf8(*label);
+                }
+              }
+              auto active_it = map->find(flutter::EncodableValue("active"));
+              if (active_it != map->end()) {
+                if (const auto* active = std::get_if<bool>(&active_it->second)) {
+                  item.active = *active;
+                }
+              }
+              if (!item.id.empty()) {
+                accounts.push_back(std::move(item));
+              }
+            }
+          }
+        }
+
+        TrayIcon::UpdateContent(tooltip, accounts);
+        result->Success();
+      });
+
+  // Route a tray menu pick back to Dart so the switch goes through the service.
+  HWND window_handle = GetHandle();
+  TrayIcon::SetSwitchHandler([this, window_handle](const std::wstring& account_id) {
+    this->SendSwitchToDart(window_handle, account_id);
+  });
+
   return true;
+}
+
+void FlutterWindow::SendSwitchToDart(HWND window,
+                                     const std::wstring& account_id) {
+  if (!tray_channel_) {
+    return;
+  }
+  // Bring the window back so the user sees the result of the switch.
+  if (window != nullptr) {
+    ::ShowWindow(window, SW_SHOW);
+    ::ShowWindow(window, SW_RESTORE);
+    ::SetForegroundWindow(window);
+  }
+  tray_channel_->InvokeMethod(
+      "switch",
+      std::make_unique<flutter::EncodableValue>(Utf8FromUtf16(account_id.c_str())));
 }
 
 void FlutterWindow::OnDestroy() {

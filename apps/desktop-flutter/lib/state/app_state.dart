@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../api/pen_service.dart';
+import '../shell/tray_bridge.dart';
 import '../models/account.dart';
 import 'ui_preferences.dart';
 
@@ -239,6 +240,7 @@ class AppState extends ChangeNotifier {
     // 额度要逐账号请求，比较慢，先出列表再回填数字。
     unawaited(_applyUsage());
     unawaited(_hydrateRuntime());
+    unawaited(_pushTray());
   }
 
   /// 拉一次网关 / MCP 的真实状态并写入界面模型。
@@ -367,6 +369,37 @@ class AppState extends ChangeNotifier {
     mcp.statusLine = status.running ? '运行中 · ${status.endpoint}' : '已停止';
   }
 
+  /// 把「当前账号 + MCP 剩余天数」推给托盘，并塞入可快速切换的账号列表。
+  Future<void> _pushTray() async {
+    final AccountSlot? active = activeAccount;
+    if (active == null) {
+      await TrayBridge.update(tooltip: 'Pen 账号切换器', accounts: const <TrayAccountEntry>[]);
+      return;
+    }
+    final int? remain = active.hasQuota ? (active.limit ?? 0) - (active.used ?? 0) : null;
+    final String tooltip = remain == null
+        ? '${active.name} · MCP 额度未知'
+        : '${active.name} · MCP 剩余 $remain 天';
+    final List<TrayAccountEntry> items = accounts
+        .where((AccountSlot a) => a.hasSession)
+        .map((AccountSlot a) {
+      final int? left = a.hasQuota ? (a.limit ?? 0) - (a.used ?? 0) : null;
+      final String label = left == null ? a.name : '${a.name} · 剩 $left 天';
+      return TrayAccountEntry(
+        id: a.id,
+        label: a.state == AccountState.active ? '● $label' : label,
+        active: a.state == AccountState.active,
+      );
+    }).toList(growable: false);
+    await TrayBridge.update(tooltip: tooltip, accounts: items);
+  }
+
+  /// 托盘菜单选中的账号：走与界面一致的切号路径。
+  Future<void> switchFromTray(String id) async {
+    if (id == _activeId) return;
+    await switchTo(id);
+  }
+
   /// 拉一次额度并合并到当前账号列表。
   Future<void> _applyUsage() async {
     final Map<String, UsageInfo>? usage = await service.usage();
@@ -381,6 +414,8 @@ class AppState extends ChangeNotifier {
       );
     }).toList(growable: false);
     notifyListeners();
+    // 额度回来后托盘提示才有「剩余 N 天」，这里补推一次。
+    unawaited(_pushTray());
   }
 
   static AccountSlot _toSlot(ServiceAccount account) {

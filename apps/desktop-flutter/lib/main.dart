@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'shell/app_shell.dart';
+import 'shell/tray_bridge.dart';
 import 'state/app_state.dart';
 import 'theme/app_theme.dart';
 
@@ -51,7 +52,11 @@ class _PenAccountsAppState extends State<PenAccountsApp> {
     // 首帧之后再去连本地服务：握手文件不存在时会静默退回演示数据。
     // widget 测试里没有服务，且 dart:io 的常连接 socket 会让测试进程不退出，这里跳过。
     if (Platform.environment['FLUTTER_TEST'] != 'true') {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _state.connectService());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // 托盘菜单选中账号时回到这里，走和界面一样的切号路径。
+        TrayBridge.attach(_state.switchFromTray);
+        _state.connectService();
+      });
     }
   }
 
