@@ -1,0 +1,881 @@
+import 'package:flutter/material.dart';
+
+import '../models/account.dart';
+import '../shell/app_shell.dart';
+import '../state/app_state.dart';
+import '../theme/app_theme.dart';
+import '../theme/palette.dart';
+import '../widgets/kit.dart';
+
+/// 账号库：当前身份大卡 + 账号网格。这是整个产品的主屏。
+class AccountsPage extends StatelessWidget {
+  const AccountsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final AppState state = AppScope.of(context);
+    return TechPage(
+      title: '账号库',
+      subtitle: '本地会话与 MCP 额度 · ${state.accounts.length} 个配置 · ${state.recordedCount} 个已记录 · ${state.serviceNote}',
+      actions: <Widget>[
+        _SearchBox(value: state.search, onChanged: state.setSearch),
+        TechButton(
+          label: '刷新用量',
+          icon: Icons.refresh_rounded,
+          variant: TechButtonVariant.tonal,
+          height: 34,
+          compact: true,
+          onPressed: () {
+            if (state.serviceConnected) { state.refreshFromService(); } else { state.refreshUsage(); }
+            _toast(context, 'MCP 用量已刷新。');
+          },
+        ),
+        TechButton(
+          label: '记录当前账号',
+          icon: Icons.bookmark_add_outlined,
+          variant: TechButtonVariant.filled,
+          height: 34,
+          compact: true,
+          onPressed: () {
+            state.recordCurrent();
+            _toast(context, '已保存当前账号的登录会话。');
+          },
+        ),
+      ],
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final bool compact = constraints.maxWidth < 1020;
+          final List<AccountSlot> slots = state.visibleAccounts;
+          if (slots.isEmpty) {
+            return EmptyState(
+              title: state.accounts.isEmpty ? '账号库还没有配置' : '没有匹配的账号',
+              subtitle: state.accounts.isEmpty
+                  ? '先在 Pen 里登录一个账号，再点「记录当前账号」；或先建一个空配置。'
+                  : '换个关键词试试，或清空搜索框。',
+              icon: state.accounts.isEmpty ? Icons.inbox_outlined : Icons.search_off_rounded,
+              height: 320,
+              actions: <Widget>[
+                TechButton(
+                  label: '记录当前账号',
+                  icon: Icons.bookmark_add_outlined,
+                  variant: TechButtonVariant.filled,
+                  height: 40,
+                  onPressed: () => state.recordCurrent(),
+                ),
+                TechButton(
+                  label: '新建配置',
+                  icon: Icons.add,
+                  variant: TechButtonVariant.tonal,
+                  height: 40,
+                  onPressed: () => _createAccount(context, state),
+                ),
+              ],
+            );
+          }
+          final int columns = constraints.maxWidth > 1180 ? 3 : (constraints.maxWidth > 780 ? 2 : 1);
+          return SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                _IdentityHero(state: state, compact: compact),
+                const SizedBox(height: 14),
+                _AutoSwitchBar(state: state),
+                const SizedBox(height: 14),
+                _AccountGrid(slots: slots, columns: columns, state: state),
+                const SizedBox(height: 14),
+                _FootLine(state: state),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  static void _toast(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 2)));
+  }
+
+  static Future<void> _createAccount(BuildContext context, AppState state) async {
+    final TextEditingController controller = TextEditingController();
+    final String? name = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => _NameDialog(controller: controller, title: '创建本地账号配置'),
+    );
+    if (name != null && name.trim().isNotEmpty) {
+      state.createAccount(name);
+      if (context.mounted) _toast(context, '配置已创建。点击卡片上的「切换」进入 Pen。');
+    }
+  }
+}
+
+class _SearchBox extends StatefulWidget {
+  const _SearchBox({required this.value, required this.onChanged});
+
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_SearchBox> createState() => _SearchBoxState();
+}
+
+class _SearchBoxState extends State<_SearchBox> {
+  late final TextEditingController _controller = TextEditingController(text: widget.value);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return Container(
+      width: 220,
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: p.input,
+        borderRadius: BorderRadius.circular(R.pill),
+        border: Border.all(color: p.strokeCard),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.search_rounded, size: 15, color: p.textDim),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _controller,
+              onChanged: widget.onChanged,
+              style: TextStyle(
+                fontFamily: T.sans,
+                fontFamilyFallback: T.sansFallback,
+                fontSize: 12,
+                color: p.text,
+              ),
+              cursorColor: p.primary,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                hintText: '搜索名称或邮箱',
+                hintStyle: T.small(p.placeholder),
+              ),
+            ),
+          ),
+          if (widget.value.isNotEmpty)
+            TechIconButton(
+              icon: Icons.close_rounded,
+              size: 20,
+              color: p.textDim,
+              onPressed: () {
+                _controller.clear();
+                widget.onChanged('');
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 当前身份大卡：首字牌 + 名称 + 额度大字 + 20 段电量 + 两个操作。
+class _IdentityHero extends StatelessWidget {
+  const _IdentityHero({required this.state, required this.compact});
+
+  final AppState state;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    final AccountSlot? active = state.activeAccount;
+    if (active == null) {
+      return const SizedBox.shrink();
+    }
+    final int used = active.used ?? 0;
+    final int limit = active.limit ?? 20;
+
+    final Widget avatar = Container(
+      width: 100,
+      height: 100,
+      decoration: BoxDecoration(
+        color: p.purpleContainer,
+        borderRadius: BorderRadius.circular(R.hero),
+        border: Border.all(color: p.primary.withValues(alpha: 0.75)),
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        active.initial,
+        style: TextStyle(
+          fontFamily: T.sans,
+          fontFamilyFallback: T.sansFallback,
+          fontSize: 42,
+          fontWeight: FontWeight.w700,
+          color: p.primary,
+          height: 1,
+        ),
+      ),
+    );
+
+    final Widget identity = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Text('当前账号', style: T.monoLabel(p.primary, size: 10)),
+            const SizedBox(width: 8),
+            Text('共 ${state.accounts.length} 个槽位', style: T.monoLabel(p.textDim, size: 10)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          active.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: T.sans,
+            fontFamilyFallback: T.sansFallback,
+            fontSize: 26,
+            fontWeight: FontWeight.w700,
+            color: p.text,
+            height: 1.15,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          active.email ?? '尚未记录登录',
+          style: T.monoText(p.textDim, size: 11.5),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            TechChip(label: state.penRunning ? 'Pen 运行中' : 'Pen 已关闭', tone: TechChipTone.primary, mono: true),
+            const SizedBox(width: 8),
+            TechChip(label: '${state.accounts.length} 个槽位', tone: TechChipTone.outline, mono: true),
+          ],
+        ),
+      ],
+    );
+
+    final Widget quota = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(
+          active.hasQuota ? 'MCP 额度 · 每日' : (state.serviceConnected ? 'MCP 额度 · 待读取' : 'MCP 额度 · 不限'),
+          style: T.monoLabel(p.textDim, size: 10),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: <Widget>[
+            Text(active.hasQuota ? '$used' : '—', style: T.heroNumber(p.primary)),
+            const SizedBox(width: 6),
+            Text(active.hasQuota ? '/$limit' : '', style: T.heroNumberSuffix(p.textFaint)),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (active.hasQuota)
+          SizedBox(
+            width: compact ? 300 : 400,
+            child: QuotaMeter(
+              used: used,
+              limit: limit,
+              barColor: p.primary,
+              height: 14,
+              gap: 5,
+            ),
+          )
+        else
+          SizedBox(width: compact ? 300 : 400, child: const TrackLine()),
+        const SizedBox(height: 8),
+        Text(
+          active.hasQuota
+              ? (active.nearLimit
+                  ? '接近上限 · 用满后自动切到可用账号'
+                  : '额度充足 · 用满后自动切换')
+              : (state.serviceConnected ? '正在读取额度…' : '无限制额度 · 不参与自动轮换'),
+          style: T.small(active.nearLimit ? p.warn : p.textSub),
+        ),
+      ],
+    );
+
+    final Widget actions = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        TechButton(
+          label: '切换账号',
+          icon: Icons.swap_horiz_rounded,
+          variant: TechButtonVariant.filled,
+          height: 44,
+          onPressed: () => _openSwitcher(context, state),
+        ),
+        const SizedBox(height: 10),
+        TechButton(
+          label: '记录当前账号',
+          icon: Icons.bookmark_add_outlined,
+          variant: TechButtonVariant.outline,
+          height: 44,
+          onPressed: () => state.recordCurrent(),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          state.autoSwitch ? '自动轮换 · 开' : '自动轮换 · 关',
+          textAlign: TextAlign.center,
+          style: T.monoText(p.textFaint, size: 9.5),
+        ),
+      ],
+    );
+
+    final Widget body = compact
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(children: <Widget>[avatar, const SizedBox(width: 20), Expanded(child: identity)]),
+              const SizedBox(height: 16),
+              quota,
+              const SizedBox(height: 16),
+              actions,
+            ],
+          )
+        : Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              avatar,
+              const SizedBox(width: 22),
+              Expanded(flex: 4, child: identity),
+              const SizedBox(width: 20),
+              quota,
+              const SizedBox(width: 24),
+              SizedBox(width: 210, child: actions),
+            ],
+          );
+
+    return TechCard(
+      radius: R.hero,
+      cornerTicks: true,
+      padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
+      child: body,
+    );
+  }
+
+  static Future<void> _openSwitcher(BuildContext context, AppState state) async {
+    final List<AccountSlot> candidates =
+        state.accounts.where((AccountSlot a) => a.id != state.activeId).toList(growable: false);
+    if (candidates.isEmpty) return;
+    final String? picked = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => SimpleDialog(
+        title: const Text('切换到哪个账号'),
+        children: <Widget>[
+          for (final AccountSlot slot in candidates)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(dialogContext).pop(slot.id),
+              child: Text('${slot.name}  ${slot.email ?? ''}'),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) {
+      AccountSlot? target;
+      for (final AccountSlot slot in state.accounts) {
+        if (slot.id == picked) { target = slot; break; }
+      }
+      if (target == null) return;
+      final AccountSlot chosen = target;
+      if (!context.mounted) return;
+      if (!await _AccountSwitch.confirm(context, state, chosen)) return;
+      await state.switchTo(picked);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('已切换到 ${state.activeAccount?.name ?? ''}。')));
+      }
+    }
+  }
+}
+
+class _AutoSwitchBar extends StatelessWidget {
+  const _AutoSwitchBar({required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return Row(
+      children: <Widget>[
+        TechSwitch(value: state.autoSwitch, onChanged: state.setAutoSwitch),
+        const SizedBox(width: 10),
+        Text('MCP 用满自动切换', style: T.body(p.text)),
+        const Spacer(),
+        Text(
+          '上次刷新 ${TimeOfDay.now().format(context)}',
+          style: T.monoText(p.textFaint, size: 10),
+        ),
+      ],
+    );
+  }
+}
+
+class _AccountGrid extends StatelessWidget {
+  const _AccountGrid({required this.slots, required this.columns, required this.state});
+
+  final List<AccountSlot> slots;
+  final int columns;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    // 当前账号永远排第一，其次上一个账号，其余保持原顺序：
+    // 真实账号名是长邮箱，光靠边框区分不出来，位置本身要能说明问题。
+    final List<AccountSlot> ordered = <AccountSlot>[
+      ...slots.where((AccountSlot a) => a.state == AccountState.active),
+      ...slots.where((AccountSlot a) => a.state == AccountState.previous),
+      ...slots.where((AccountSlot a) =>
+          a.state != AccountState.active && a.state != AccountState.previous),
+    ];
+    final List<List<AccountSlot>> buckets = List<List<AccountSlot>>.generate(
+      columns,
+      (int i) => <AccountSlot>[],
+    );
+    for (int i = 0; i < ordered.length; i++) {
+      buckets[i % columns].add(ordered[i]);
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (int c = 0; c < columns; c++) ...<Widget>[
+          if (c > 0) const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              children: <Widget>[
+                for (int i = 0; i < buckets[c].length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(height: 14),
+                  _AccountCard(slot: buckets[c][i], state: state),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// 卡片右上角的小状态标签：当前账号 / 上一个。
+class _StatePill extends StatelessWidget {
+  const _StatePill({required this.label, required this.fg, required this.bg});
+
+  final String label;
+  final Color fg;
+  final Color bg;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(R.pill)),
+      alignment: Alignment.center,
+      child: Text(label, style: T.monoLabel(fg, size: 9)),
+    );
+  }
+}
+
+/// 切号的统一入口：Pen 在跑时先确认（会重启 Pen），没跑就直接切。
+class _AccountSwitch {
+  const _AccountSwitch._();
+
+  static Future<bool> confirm(BuildContext context, AppState state, AccountSlot target) async {
+    if (!state.penRunning) return true;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('切换账号会重启 Pen'),
+        content: Text('正在运行的 Pen 会被关掉，用「${target.name}」的会话重新启动，未保存的内容会中断。'),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('切换并重启')),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+}
+
+class _AccountCard extends StatefulWidget {
+  const _AccountCard({required this.slot, required this.state});
+
+  final AccountSlot slot;
+  final AppState state;
+
+  @override
+  State<_AccountCard> createState() => _AccountCardState();
+}
+
+class _AccountCardState extends State<_AccountCard> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    final AccountSlot slot = widget.slot;
+    final bool active = slot.state == AccountState.active;
+    final bool previous = slot.state == AccountState.previous;
+    final bool near = slot.nearLimit;
+
+
+    // 当前账号用三种信号叠起来：整卡青色调 + 2px 青边 + 头部「使用中」实心标签。
+    final Color cardColor = active
+        ? Color.alphaBlend(p.primary.withValues(alpha: 0.06), p.surface)
+        : (_hover ? p.panel : p.surface);
+    final Color cardBorder = active
+        ? p.primary
+        : previous
+            ? p.purple.withValues(alpha: 0.55)
+            : (_hover ? p.strokeInput : p.strokeCard);
+
+    // 卡片本身不响应点击：切号会重启 Pen，必须由明确的按钮或菜单项触发。
+    return MouseRegion(
+      cursor: SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(R.card),
+            border: Border.all(color: cardBorder, width: active ? 2 : 1),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 12, 0),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: active ? p.primaryContainer : p.purpleContainer,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: active ? p.primary : p.strokeCard),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        slot.initial,
+                        style: TextStyle(
+                          fontFamily: T.sans,
+                          fontFamilyFallback: T.sansFallback,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: active ? p.onPrimaryContainer : p.onPurpleContainer,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              if (active) ...<Widget>[
+                                _StatePill(label: '使用中', fg: p.onPrimary, bg: p.primary),
+                                const SizedBox(width: 6),
+                              ] else if (previous) ...<Widget>[
+                                _StatePill(
+                                    label: '上一个', fg: p.onSecondaryContainer, bg: p.secondaryContainer),
+                                const SizedBox(width: 6),
+                              ],
+                              Flexible(
+                                child: Text(
+                                  slot.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: T.bodyStrong(active ? p.primary : p.text),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            slot.email ?? '尚未记录登录',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: T.monoText(p.textDim, size: 9.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (!active && !previous)
+                      Container(
+                        width: 6,
+                        height: 6,
+                        margin: const EdgeInsets.only(right: 4),
+                        decoration: BoxDecoration(
+                          color: slot.hasSession ? p.purple : p.textFaint,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    _CardMenu(slot: slot, state: widget.state),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                child: Column(
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          active ? '额度 · 当前' : '额度',
+                          style: T.monoLabel(p.textDim, size: 9),
+                        ),
+                        const Spacer(),
+                        Text(
+                          slot.hasQuota ? '${slot.used}/${slot.limit ?? 20}' : '—',
+                          style: T.monoText(
+                            active ? p.primary : p.onSecondaryContainer,
+                            size: 11,
+                            weight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (slot.hasQuota)
+                      QuotaMeter(
+                        used: slot.used!,
+                        limit: slot.limit ?? 20,
+                        height: 10,
+                        gap: 4,
+                        barColor: active ? p.primary : p.purple,
+                      )
+                    else
+                      const TrackLine(),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 12, 12),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        slot.note.isEmpty ? slot.quotaLabel : slot.note,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.monoText(p.textFaint, size: 9),
+                      ),
+                    ),
+                    if (near)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Icon(Icons.warning_amber_rounded, size: 12, color: p.warn),
+                      ),
+                    if (!active)
+                      if (!slot.hasSession)
+                        Text('无会话', style: T.monoLabel(p.textFaint, size: 10))
+                      else
+                        TechChipAction(
+                          label: '切换',
+                          onTap: () async {
+                            if (!await _AccountSwitch.confirm(context, widget.state, slot)) return;
+                            await widget.state.switchTo(slot.id);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context)
+                                ..clearSnackBars()
+                                ..showSnackBar(SnackBar(
+                                    content: Text('已切换到 ${widget.state.activeAccount?.name ?? ''}。')));
+                            }
+                          },
+                        ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+    );
+  }
+}
+
+class _CardMenu extends StatelessWidget {
+  const _CardMenu({required this.slot, required this.state});
+
+  final AccountSlot slot;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return PopupMenuButton<String>(
+      tooltip: '更多',
+      padding: EdgeInsets.zero,
+      splashRadius: 14,
+      color: p.input,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(R.nav),
+        side: BorderSide(color: p.strokeInput),
+      ),
+      icon: Icon(Icons.more_horiz_rounded, size: 16, color: p.textDim),
+      onSelected: (String value) async {
+        switch (value) {
+          case 'rename':
+            final TextEditingController controller = TextEditingController(text: slot.name);
+            final String? name = await showDialog<String>(
+              context: context,
+              builder: (BuildContext c) => _NameDialog(controller: controller, title: '编辑账号信息'),
+            );
+            if (name != null) await state.renameAccount(slot.id, name);
+          case 'delete':
+            final bool ok = await state.deleteAccount(slot.id);
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(SnackBar(content: Text(ok ? '账号已删除。' : '当前使用的账号不能删除。')));
+            }
+          case 'credential':
+            if (context.mounted) _showCredential(context, slot);
+        }
+      },
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        _item(context, 'rename', '编辑账号', Icons.edit_outlined),
+        _item(context, 'credential', '账号凭据', Icons.key_outlined),
+        _item(context, 'delete', '删除账号', Icons.delete_outline_rounded, danger: true),
+      ],
+    );
+  }
+
+  static PopupMenuItem<String> _item(BuildContext context, String value, String label, IconData icon,
+      {bool danger = false}) {
+    final Pal p = Pal.of(context);
+    return PopupMenuItem<String>(
+      value: value,
+      height: 38,
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 15, color: danger ? p.error : p.textDim),
+          const SizedBox(width: 10),
+          Text(label, style: T.small(danger ? p.error : p.text)),
+        ],
+      ),
+    );
+  }
+
+  static void _showCredential(BuildContext context, AccountSlot slot) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        final Pal p = Pal.of(dialogContext);
+        return AlertDialog(
+          title: Text('账号凭据 · ${slot.name}', style: T.dialogTitle(p.text)),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                TechField(label: '登录邮箱', controller: TextEditingController(text: slot.email ?? ''), mono: true),
+                const SizedBox(height: 10),
+                TechField(
+                  label: '登录密码 · 明文保存在本机账号库',
+                  controller: TextEditingController(text: '************'),
+                  mono: true,
+                  suffix: TechChipAction(label: '显示', onTap: () {}),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TechButton(label: '关闭', variant: TechButtonVariant.text, onPressed: () => Navigator.of(dialogContext).pop()),
+            TechButton(
+              label: '保存凭据',
+              variant: TechButtonVariant.filled,
+              onPressed: () => Navigator.of(dialogContext).pop(),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _FootLine extends StatelessWidget {
+  const _FootLine({required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return Row(
+      children: <Widget>[
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(
+            color: state.penRunning ? p.primary : p.textDim,
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(state.penRunning ? 'Pen 正在运行' : 'Pen 已关闭', style: T.small(p.textSub)),
+        const Spacer(),
+        Text(
+          'WebDAV ${state.sync.enabled ? '已开启' : '已关闭'} · ${state.sync.lastSync}',
+          style: T.monoText(p.textFaint, size: 10),
+        ),
+      ],
+    );
+  }
+}
+
+/// 命名/重命名弹窗。
+class _NameDialog extends StatelessWidget {
+  const _NameDialog({required this.controller, required this.title});
+
+  final TextEditingController controller;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return AlertDialog(
+      title: Text(title, style: T.dialogTitle(p.text)),
+      content: SizedBox(
+        width: 380,
+        child: TechField(
+          label: '配置名称',
+          controller: controller,
+          hint: '例如：个人、工作、客户演示',
+          onSubmitted: (String value) => Navigator.of(context).pop(value),
+        ),
+      ),
+      actions: <Widget>[
+        TechButton(label: '取消', variant: TechButtonVariant.text, onPressed: () => Navigator.of(context).pop()),
+        TechButton(
+          label: '保存',
+          variant: TechButtonVariant.filled,
+          onPressed: () => Navigator.of(context).pop(controller.text),
+        ),
+      ],
+    );
+  }
+}

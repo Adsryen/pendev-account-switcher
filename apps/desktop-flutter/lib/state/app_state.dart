@@ -1,0 +1,957 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../api/pen_service.dart';
+import '../models/account.dart';
+
+/// 侧栏可切换的页面。
+enum AppSection { accounts, gateway, mcp, registration, settings, components }
+
+/// 模拟网关的界面状态。
+class GatewayState {
+  bool running = false;
+  bool autoStart = false;
+  bool takenOver = false;
+  bool busy = false;
+  String api = 'openai-responses';
+  String baseUrl = 'https://api.example.com/v1';
+  String key = '';
+  String model = 'gpt-5-codex';
+  String port = '18777';
+  String token = 'PDG-8F21C4A90B7D5E63F0A1B7C3';
+  String statusLine = '网关已停止';
+  List<String> models = <String>['gpt-5-codex', 'gpt-5', 'claude-4-sonnet'];
+  String takeoverNote = '未接管 · 接管前会自动备份当前配置';
+}
+
+/// MCP 调用记录。
+class McpCall {
+  const McpCall(this.time, this.remote, this.method, this.status, this.duration, {required this.ok});
+
+  final String time;
+  final String remote;
+  final String method;
+  final String status;
+  final String duration;
+  final bool ok;
+}
+
+/// MCP 代理的界面状态。
+class McpState {
+  bool running = false;
+  bool listenAll = true;
+  bool busy = false;
+  bool followDocument = true;
+  String port = '17834';
+  String clientAddress = 'http://192.168.0.134:17834/mcp';
+  String token = '9C10715754093C28975F28E5ECA262F9F5C4ECE36137E296C4541022EA174EF8';
+  String targetFile = '';
+  // Pen 官方 MCP 程序（stdio）：本机配置就是指向这个 exe。
+  String command = '';
+  List<String> args = <String>[];
+  String statusLine = '运行中 · 127.0.0.1:17834';
+  final List<McpCall> calls = <McpCall>[
+    const McpCall('14:41:02', '127.0.0.1', 'POST /mcp', '200', '38 ms', ok: true),
+    const McpCall('14:41:05', '192.168.0.134', 'POST /mcp', '200', '61 ms', ok: true),
+    const McpCall('14:36:44', '47.108.74.231', 'POST /mcp', '403', '1 ms', ok: false),
+    const McpCall('14:36:47', '47.108.74.231', 'POST /mcp', '403', '1 ms', ok: false),
+    const McpCall('14:30:11', '192.168.0.134', 'POST /mcp', '200', '142 ms', ok: true),
+  ];
+}
+
+/// 自动注册的界面状态。
+class RegisterState {
+  bool headless = true;
+  bool running = false;
+  bool detecting = false;
+  int count = 3;
+  int completed = 0;
+  double progress = 0;
+  String apiUrl = 'https://mail.example.com/api';
+  String adminKey = '';
+  String sitePassword = '';
+  String domain = 'example.invalid';
+  String displayName = 'Nova Chen';
+  String password = 'Kx7-Rt2m-Qv9p';
+  String? currentEmail;
+  String statusLine = '尚未开始';
+  final List<String> domains = <String>['example.invalid', 'mail.example.invalid', 'temp.example.invalid'];
+}
+
+/// WebDAV 同步的界面状态。
+class SyncState {
+  bool enabled = true;
+  bool autoSync = true;
+  bool running = false;
+  String direction = '双向合并';
+  String conflict = '两边都保留';
+  int interval = 15;
+  String server = 'https://dav.example.com/remote.php/dav/files/me';
+  String user = 'adsryen';
+  String password = '';
+  String directory = 'pendev-account-switcher';
+  String passphrase = '';
+  String lastSync = '今天 14:32';
+  String result = '上次同步：上传 2 项，下载 1 项，冲突 0 项';
+  final List<LogEntry> log = <LogEntry>[
+    const LogEntry('14:32:01', '连接正常，开始比对数据。'),
+    const LogEntry('14:32:02', '槽位「工作账号」只有元数据不同：采用远端版本。'),
+    const LogEntry('14:32:03', '已上传 1886 字节到远端。'),
+    const LogEntry('14:32:04', '槽位「测试账号」本机没有会话文件，采用远端版本。'),
+    const LogEntry('14:32:04', '同步完成：上传 2 项，下载 1 项，冲突 0 项'),
+  ];
+}
+
+/// 全局界面状态。真实程序里这些数据来自 C# 侧服务，这里先用同构的演示数据把
+/// 交互与布局跑通，接服务时只要把方法体换成 IPC 调用即可。
+class AppState extends ChangeNotifier {
+  AppState() {
+    _recomputeStates();
+  }
+
+  static const String version = 'v0.0.6';
+  static const String build = 'r12';
+
+  AppSection section = AppSection.accounts;
+  ThemeMode themeMode = ThemeMode.dark;
+
+  /// 主题单独走一个 ValueNotifier：切主题只重建 MaterialApp，不牵动整棵树。
+  final ValueNotifier<ThemeMode> themeModeListenable = ValueNotifier<ThemeMode>(ThemeMode.dark);
+  bool penRunning = false;
+  bool autoSwitch = true;
+  String search = '';
+
+  final GatewayState gateway = GatewayState();
+  final McpState mcp = McpState();
+  final RegisterState register = RegisterState();
+  final SyncState sync = SyncState();
+
+  final List<LogEntry> gatewayLog = <LogEntry>[
+    const LogEntry('14:02:11', '网关已停止'),
+    const LogEntry('14:03:20', '启动网关 · 监听 127.0.0.1:18777'),
+    const LogEntry('14:03:21', '接管成功：models.json 与 agent-auth 已指向本机网关'),
+    const LogEntry('14:05:42', 'POST /v1/responses 200 · 1240 ms · 上游 api.example.com'),
+  ];
+
+  final List<LogEntry> registerLog = <LogEntry>[
+    const LogEntry('14:21:02', '正在创建临时邮箱'),
+    const LogEntry('14:21:04', '邮箱已创建：zt3k9d@example.invalid'),
+    const LogEntry('14:21:06', '设备码已创建，正在后台启动 Chrome。'),
+    const LogEntry('14:21:31', '已收到登录邮件，正在确认登录方式。'),
+    const LogEntry('14:21:38', '登录链接已生效。'),
+    const LogEntry('14:21:52', '正在填写姓名并设置账号密码'),
+    const LogEntry('14:22:10', '第 1 / 3 个账号已保存。'),
+  ];
+
+  List<AccountSlot> accounts = <AccountSlot>[
+    const AccountSlot(
+      id: 'work',
+      name: '工作账号',
+      email: 'work@example.invalid',
+      quotaLabel: 'MCP 活跃日',
+      used: 18,
+      limit: 20,
+      note: '昨天 21:40 切换',
+      state: AccountState.active,
+    ),
+    const AccountSlot(
+      id: 'personal',
+      name: '个人账号',
+      email: 'personal@example.invalid',
+      quotaLabel: 'MCP 活跃日',
+      used: 6,
+      limit: 20,
+      note: '12 分钟前用过',
+    ),
+    const AccountSlot(
+      id: 'test',
+      name: '测试账号',
+      email: 'test@example.invalid',
+      quotaLabel: 'MCP 活跃 3 天',
+      note: '3 天前用过',
+    ),
+    const AccountSlot(
+      id: 'demo',
+      name: '客户演示',
+      email: 'demo@example.invalid',
+      quotaLabel: 'MCP 活跃日',
+      used: 11,
+      limit: 20,
+      note: '上周用于演示',
+    ),
+    const AccountSlot(
+      id: 'backup',
+      name: '备用配置',
+      quotaLabel: 'MCP 用量',
+      note: '登录后可记录会话',
+      state: AccountState.localOnly,
+    ),
+    const AccountSlot(
+      id: 'staging',
+      name: '临时环境',
+      email: 'staging@example.invalid',
+      quotaLabel: 'MCP 用量',
+      note: '验证完即可删除',
+      state: AccountState.localOnly,
+    ),
+  ];
+
+  String? _activeId = 'work';
+  String? _previousId = 'personal';
+
+  /// 本地服务桥接。连上时账号数据来自真实账号库，连不上就退回演示数据。
+  final PenServiceClient service = PenServiceClient();
+  bool serviceConnected = false;
+  bool _disposed = false;
+  String serviceNote = '演示数据';
+
+  /// 探测握手文件并拉一次真实快照；服务没起来会尝试自己拉起。
+  Future<void> connectService() async {
+    if (!await service.ensureService()) {
+      serviceConnected = false;
+      serviceNote = '未连接本地服务 · 演示数据';
+      notifyListeners();
+      return;
+    }
+    await refreshFromService();
+  }
+
+  /// 从服务重读账号库；失败时只改状态提示，不打断界面。
+  Future<void> refreshFromService() async {
+    final ServiceSnapshot? snapshot = await service.snapshot();
+    if (snapshot == null) {
+      serviceConnected = false;
+      serviceNote = '本地服务无响应';
+      notifyListeners();
+      return;
+    }
+    serviceConnected = true;
+    serviceNote = '本地服务 · v${snapshot.version}';
+    penRunning = snapshot.penRunning;
+    autoSwitch = snapshot.autoSwitch;
+    _activeId = snapshot.activeId;
+    _previousId = snapshot.previousId;
+    accounts = snapshot.accounts.map(_toSlot).toList(growable: false);
+    notifyListeners();
+    // 额度要逐账号请求，比较慢，先出列表再回填数字。
+    unawaited(_applyUsage());
+    unawaited(_hydrateRuntime());
+  }
+
+  /// 拉一次网关 / MCP 的真实状态并写入界面模型。
+  Future<void> _hydrateRuntime() async {
+    final GatewayStatus? g = await service.gateway();
+    if (g != null) _applyGateway(g);
+    final McpStatus? m = await service.mcp();
+    if (m != null) _applyMcp(m);
+    final HandoffStatus? handoff = await service.handoff();
+    if (handoff != null) _applyHandoff(handoff);
+    final SyncStatus? s = await service.sync();
+    if (s != null) _applySync(s);
+    final ({RegistrationConfigView config, RegistrationStatus state})? reg = await service.registration();
+    if (reg != null) {
+      _applyRegistrationConfig(reg.config);
+      _applyRegistrationStatus(reg.state);
+    }
+    notifyListeners();
+  }
+
+  void _applyRegistrationConfig(RegistrationConfigView config) {
+    if (config.apiBase.isNotEmpty && register.apiUrl != config.apiBase) register.apiUrl = config.apiBase;
+    if (config.domain != null && config.domain!.isNotEmpty) register.domain = config.domain!;
+    register.headless = config.headless;
+    if (config.accountCount > 0) register.count = config.accountCount;
+  }
+
+  void _applyRegistrationStatus(RegistrationStatus status) {
+    register.running = status.running;
+    if (status.stage.isNotEmpty) register.statusLine = status.stage;
+    if (status.total > 0) register.count = status.total;
+    register.completed = status.completed;
+    register.progress = status.total > 0 ? status.completed / status.total : 0;
+    if (status.currentEmail != null) register.currentEmail = status.currentEmail;
+    registerLog
+      ..clear()
+      ..addAll(status.log.map(_parseLogLine));
+    if (status.error != null && status.error!.isNotEmpty) register.statusLine = '失败：${status.error}';
+  }
+
+  /// 服务端日志行是 "HH:mm:ss  内容"，拆成界面的 [LogEntry]。
+  static LogEntry _parseLogLine(String line) {
+    final int split = line.indexOf('  ');
+    if (split == 10) return LogEntry(line.substring(0, 8), line.substring(10));
+    return LogEntry(_clock(), line);
+  }
+
+  static String _clock() {
+    final DateTime now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
+  }
+
+  /// 注册进行中时由页面定时调用，拉最新阶段与日志。
+  Future<void> refreshRegistration() async {
+    if (!serviceConnected) return;
+    final ({RegistrationConfigView config, RegistrationStatus state})? r = await service.registration();
+    if (r == null) return;
+    _applyRegistrationStatus(r.state);
+    notifyListeners();
+  }
+
+  void _applyHandoff(HandoffStatus status) {
+    gateway.takenOver = status.takenOver;
+    gateway.takeoverNote = status.takenOver
+        ? '已接管 · 指向本机网关（${status.providerId ?? 'Pen 内置 agent'}）'
+        : (status.detail ?? '未接管 · 接管前会自动备份当前配置');
+  }
+
+  void _applySync(SyncStatus status) {
+    sync.enabled = status.enabled;
+    if (status.serverUrl != null && status.serverUrl!.isNotEmpty) sync.server = status.serverUrl!;
+    if (status.userName != null) sync.user = status.userName!;
+    if (status.remoteDirectory.isNotEmpty) sync.directory = status.remoteDirectory;
+    sync.interval = status.intervalMinutes;
+    sync.autoSync = status.autoSync;
+    sync.direction = const <String>['双向合并', '只上传本机', '只下载远端'][status.direction.clamp(0, 2)];
+    sync.conflict = const <String>['两边都保留', '以本机为准', '以远端为准'][status.policy.clamp(0, 2)];
+    if (status.lastSyncUtc != null) {
+      final DateTime? at = DateTime.tryParse(status.lastSyncUtc!);
+      if (at != null) {
+        final DateTime local = at.toLocal();
+        sync.lastSync =
+            '今天 ${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+      }
+    }
+  }
+
+  /// 把界面上的同步字段打包成请求体；空口令不发送，避免把已存的密码/口令清掉。
+  Map<String, Object?> syncBody() {
+    final Map<String, Object?> body = <String, Object?>{
+      'enabled': sync.enabled,
+      'serverUrl': sync.server,
+      'userName': sync.user,
+      'remoteDirectory': sync.directory,
+      'direction': const <String>['双向合并', '只上传本机', '只下载远端'].indexOf(sync.direction).clamp(0, 2),
+      'policy': const <String>['两边都保留', '以本机为准', '以远端为准'].indexOf(sync.conflict).clamp(0, 2),
+      'autoSync': sync.autoSync,
+      'intervalMinutes': sync.interval,
+    };
+    if (sync.password.isNotEmpty) body['password'] = sync.password;
+    if (sync.passphrase.isNotEmpty) body['passphrase'] = sync.passphrase;
+    return body;
+  }
+
+  void _applyGateway(GatewayStatus status) {
+    gateway.running = status.running;
+    gateway.port = '${status.port}';
+    gateway.api = status.api.isEmpty ? gateway.api : status.api;
+    if (status.baseUrl != null) gateway.baseUrl = status.baseUrl!;
+    if (status.model != null) gateway.model = status.model!;
+    if (status.token != null) gateway.token = status.token!;
+    gateway.autoStart = status.autoStart;
+    gateway.statusLine = status.running ? '网关运行中 · ${status.endpoint}' : '网关已停止';
+  }
+
+  void _applyMcp(McpStatus status) {
+    mcp.running = status.running;
+    mcp.listenAll = status.listenAll;
+    mcp.port = '${status.port}';
+    if (status.clientAddress != null) mcp.clientAddress = status.clientAddress!;
+    if (status.token != null) mcp.token = status.token!;
+    if (status.targetFile != null) mcp.targetFile = status.targetFile!;
+    if (status.command != null) mcp.command = status.command!;
+    if (status.args.isNotEmpty) mcp.args = status.args;
+    mcp.statusLine = status.running ? '运行中 · ${status.endpoint}' : '已停止';
+  }
+
+  /// 拉一次额度并合并到当前账号列表。
+  Future<void> _applyUsage() async {
+    final Map<String, UsageInfo>? usage = await service.usage();
+    if (usage == null) return;
+    accounts = accounts.map((AccountSlot slot) {
+      final UsageInfo? info = usage[slot.id];
+      if (info == null || !info.hasQuota) return slot;
+      return slot.copyWith(
+        used: info.used,
+        limit: info.limit,
+        quotaLabel: 'MCP 活跃日',
+      );
+    }).toList(growable: false);
+    notifyListeners();
+  }
+
+  static AccountSlot _toSlot(ServiceAccount account) {
+    final AccountState state = switch (account.state) {
+      'active' => AccountState.active,
+      'previous' => AccountState.previous,
+      'recorded' => AccountState.recorded,
+      _ => AccountState.localOnly,
+    };
+    return AccountSlot(
+      id: account.id,
+      name: account.name,
+      email: account.email,
+      quotaLabel: 'MCP 用量',
+      note: account.hasPassword ? '已保存登录密码' : (account.hasSession ? '已记录会话' : '尚未记录登录'),
+      state: state,
+    );
+  }
+
+  String? get activeId => _activeId;
+  String? get previousId => _previousId;
+
+  AccountSlot? get activeAccount {
+    for (final AccountSlot slot in accounts) {
+      if (slot.id == _activeId) return slot;
+    }
+    return accounts.isEmpty ? null : accounts.first;
+  }
+
+  List<AccountSlot> get visibleAccounts {
+    final String q = search.trim().toLowerCase();
+    if (q.isEmpty) return accounts;
+    return accounts
+        .where((AccountSlot a) =>
+            a.name.toLowerCase().contains(q) || (a.email ?? '').toLowerCase().contains(q))
+        .toList(growable: false);
+  }
+
+  int get recordedCount => accounts.where((AccountSlot a) => a.hasSession).length;
+
+  void _recomputeStates() {
+    accounts = accounts.map((AccountSlot a) {
+      final AccountState state = a.id == _activeId
+          ? AccountState.active
+          : a.id == _previousId
+              ? AccountState.previous
+              : a.hasSession
+                  ? AccountState.recorded
+                  : AccountState.localOnly;
+      return a.copyWith(state: state);
+    }).toList();
+  }
+
+  // ── 通用 ────────────────────────────────────────────────────────────────
+
+  void go(AppSection next) {
+    if (section == next) return;
+    section = next;
+    notifyListeners();
+  }
+
+  /// 页面直接改了可变模型字段（例如网关地址）后主动刷新。
+  void notify() => notifyListeners();
+
+  void setThemeMode(ThemeMode mode) {
+    themeMode = mode;
+    themeModeListenable.value = mode;
+    notifyListeners();
+  }
+
+  void setSearch(String value) {
+    search = value;
+    notifyListeners();
+  }
+
+  void setAutoSwitch(bool value) {
+    autoSwitch = value;
+    notifyListeners();
+  }
+
+  // ── 账号库 ──────────────────────────────────────────────────────────────
+
+  String _now() {
+    final DateTime n = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(n.hour)}:${two(n.minute)}:${two(n.second)}';
+  }
+
+  Future<void> switchTo(String id) async {
+    if (id == _activeId) return;
+    if (serviceConnected && await service.switchTo(id)) {
+      await refreshFromService();
+      return;
+    }
+    _previousId = _activeId;
+    _activeId = id;
+    _recomputeStates();
+    notifyListeners();
+  }
+
+  Future<void> recordCurrent() async {
+    if (serviceConnected && await service.recordCurrent()) {
+      await refreshFromService();
+      return;
+    }
+    final AccountSlot? active = activeAccount;
+    if (active == null) return;
+    final int index = accounts.indexOf(active);
+    accounts[index] = active.copyWith(
+      email: active.email ?? '${active.id}@example.invalid',
+      note: '刚刚记录',
+      quotaLabel: active.quotaLabel,
+    );
+    _recomputeStates();
+    notifyListeners();
+  }
+
+  bool createAccount(String name) {
+    final String trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    final String id = 'slot-${DateTime.now().microsecondsSinceEpoch}';
+    accounts = <AccountSlot>[
+      ...accounts,
+      AccountSlot(id: id, name: trimmed, quotaLabel: 'MCP 用量', note: '尚未记录登录', state: AccountState.localOnly),
+    ];
+    _recomputeStates();
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> renameAccount(String id, String name) async {
+    final String trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    if (serviceConnected && await service.rename(id, trimmed)) {
+      await refreshFromService();
+      return true;
+    }
+    accounts = accounts
+        .map((AccountSlot a) => a.id == id ? a.copyWith(name: trimmed) : a)
+        .toList(growable: false);
+    _recomputeStates();
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> deleteAccount(String id) async {
+    if (id == _activeId) return false;
+    if (serviceConnected && await service.delete(id)) {
+      await refreshFromService();
+      return true;
+    }
+    accounts = accounts.where((AccountSlot a) => a.id != id).toList(growable: false);
+    if (_previousId == id) _previousId = null;
+    _recomputeStates();
+    notifyListeners();
+    return true;
+  }
+
+  void refreshUsage() {
+    // 演示：把每条额度在 ±1 内轻微抖动，模拟刷新结果。
+    accounts = accounts.map((AccountSlot a) {
+      if (a.used == null) return a;
+      final int next = (a.used! + (DateTime.now().microsecond % 3) - 1).clamp(0, a.limit ?? 20);
+      return a.copyWith(used: next);
+    }).toList(growable: false);
+    _recomputeStates();
+    notifyListeners();
+  }
+
+  // ── 模拟网关 ────────────────────────────────────────────────────────────
+
+  Future<void> toggleGateway() async {
+    if (gateway.busy) return;
+    if (serviceConnected) {
+      gateway.busy = true;
+      gateway.statusLine = gateway.running ? '正在停止…' : '正在启动…';
+      notifyListeners();
+      final GatewayStatus? status = gateway.running
+          ? await service.stopGateway()
+          : await service.startGateway(
+              port: int.tryParse(gateway.port),
+              api: gateway.api,
+              baseUrl: gateway.baseUrl,
+              model: gateway.model,
+              autoStart: gateway.autoStart,
+            );
+      gateway.busy = false;
+      if (status != null) {
+        _applyGateway(status);
+        gatewayLog.add(LogEntry(_now(), gateway.running ? '网关已启动 · ${status.endpoint}' : '网关已停止'));
+      } else {
+        gateway.statusLine = '操作失败：本地服务无响应';
+      }
+      notifyListeners();
+      return;
+    }
+    gateway.busy = true;
+    gateway.statusLine = gateway.running ? '正在停止…' : '正在启动…';
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    gateway.running = !gateway.running;
+    gateway.busy = false;
+    gateway.statusLine = gateway.running ? '网关运行中 · 127.0.0.1:${gateway.port}' : '网关已停止';
+    gatewayLog.add(LogEntry(_now(), gateway.running ? '启动网关 · 监听 127.0.0.1:${gateway.port}' : '网关已停止'));
+    notifyListeners();
+  }
+
+  void rotateGatewayToken() {
+    if (serviceConnected) {
+      unawaited(() async {
+        final GatewayStatus? status = await service.rotateGatewayToken();
+        if (status == null) return;
+        _applyGateway(status);
+        gatewayLog.add(LogEntry(_now(), '已生成新的网关令牌'));
+        notifyListeners();
+      }());
+      return;
+    }
+    final int seed = DateTime.now().millisecondsSinceEpoch;
+    final String hex = '${seed.toRadixString(16).toUpperCase()}8F21C4A90B7D';
+    gateway.token = 'PDG-${hex.substring(0, 20)}';
+    gatewayLog.add(LogEntry(_now(), '已生成新的网关令牌；接管时需要重新接管一次。'));
+    notifyListeners();
+  }
+
+  Future<void> testUpstream() async {
+    if (gateway.busy) return;
+    if (serviceConnected) {
+      gateway.busy = true;
+      gateway.statusLine = '正在测试上游…';
+      notifyListeners();
+      final ({bool ok, String message, List<String> models})? probe =
+          await service.gatewayTest(baseUrl: gateway.baseUrl, key: gateway.key);
+      gateway.busy = false;
+      gateway.statusLine = probe == null ? '测试失败：本地服务无响应' : probe.message;
+      gatewayLog.add(LogEntry(_now(), gateway.statusLine));
+      notifyListeners();
+      return;
+    }
+    gateway.busy = true;
+    gateway.statusLine = '正在测试上游…';
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    gateway.busy = false;
+    gateway.statusLine = '上游可用 · HTTP 200';
+    gatewayLog.add(LogEntry(_now(), '上游可用 · HTTP 200'));
+    notifyListeners();
+  }
+
+  /// 拉取上游模型清单，顺带把第一个填进「模型」。
+  Future<void> fetchModels() async {
+    if (gateway.busy) return;
+    if (serviceConnected) {
+      gateway.busy = true;
+      gateway.statusLine = '正在拉取模型…';
+      notifyListeners();
+      final ({bool ok, String message, List<String> models})? probe =
+          await service.gatewayModels(baseUrl: gateway.baseUrl, key: gateway.key);
+      gateway.busy = false;
+      if (probe == null) {
+        gateway.statusLine = '拉取失败：本地服务无响应';
+      } else {
+        gateway.statusLine = probe.message;
+        if (probe.models.isNotEmpty) {
+          gateway.models = probe.models;
+          gateway.model = probe.models.first;
+        }
+        gatewayLog.add(LogEntry(_now(), probe.message));
+      }
+      notifyListeners();
+      return;
+    }
+    // 没有服务时给出固定的示意清单，别假装联网成功。
+    gateway.models = const <String>['gpt-5-codex', 'gpt-5', 'claude-4-sonnet'];
+    gateway.statusLine = '演示数据 · 未连接本地服务';
+    notifyListeners();
+  }
+
+  void setGatewayTakenOver(bool value) {
+    if (serviceConnected) {
+      unawaited(() async {
+        final HandoffStatus? status = value ? await service.takeover() : await service.restoreHandoff();
+        if (status == null) {
+          gateway.takeoverNote = '操作失败：本地服务无响应';
+        } else {
+          _applyHandoff(status);
+          gatewayLog.add(LogEntry(_now(), value ? '接管：${status.detail ?? '完成'}' : '还原：${status.detail ?? '完成'}'));
+        }
+        notifyListeners();
+      }());
+      return;
+    }
+    gateway.takenOver = value;
+    gateway.takeoverNote = value
+        ? '已接管 · 备份：models.json.bak / agent-auth.bak（${DateTime.now().toString().substring(0, 16)}）'
+        : '未接管 · 接管前会自动备份当前配置';
+    gatewayLog.add(LogEntry(_now(), value ? '接管成功：models.json 与 agent-auth 已指向本机网关' : '还原成功：已写回接管前的备份'));
+    notifyListeners();
+  }
+
+  // ── MCP ────────────────────────────────────────────────────────────────
+
+  Future<void> toggleMcp() async {
+    if (mcp.busy) return;
+    if (serviceConnected) {
+      mcp.busy = true;
+      mcp.statusLine = mcp.running ? '正在停止…' : '正在启动…';
+      notifyListeners();
+      final McpStatus? status = mcp.running
+          ? await service.stopMcp()
+          : await service.startMcp(
+              listenAll: mcp.listenAll,
+              port: int.tryParse(mcp.port),
+              clientAddress: mcp.clientAddress,
+              targetFile: mcp.targetFile.isEmpty ? null : mcp.targetFile,
+            );
+      mcp.busy = false;
+      if (status != null) {
+        _applyMcp(status);
+      } else {
+        mcp.statusLine = '操作失败：本地服务无响应';
+      }
+      notifyListeners();
+      return;
+    }
+    mcp.busy = true;
+    mcp.statusLine = mcp.running ? '正在停止…' : '正在启动…';
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    mcp.running = !mcp.running;
+    mcp.busy = false;
+    mcp.statusLine = mcp.running
+        ? '运行中 · ${mcp.listenAll ? '0.0.0.0' : '127.0.0.1'}:${mcp.port}'
+        : '已停止';
+    notifyListeners();
+  }
+
+  void rotateMcpToken() {
+    if (serviceConnected) {
+      unawaited(() async {
+        final McpStatus? status = await service.rotateMcpToken();
+        if (status == null) return;
+        _applyMcp(status);
+        notifyListeners();
+      }());
+      return;
+    }
+    final int seed = DateTime.now().millisecondsSinceEpoch;
+    // 令牌固定 64 位十六进制：时间戳只有 11 位左右，补足长度再截断，
+    // 否则 substring 越界会抛 RangeError。
+    final String hex = '${seed.toRadixString(16)}9C10715754093C28975F28E5ECA262F9F5C4ECE36137E296C45';
+    mcp.token = hex.padRight(64, '0').substring(0, 64).toUpperCase();
+    notifyListeners();
+  }
+
+  void clearMcpLog() {
+    mcp.calls.clear();
+    notifyListeners();
+  }
+
+  // ── 自动注册 ────────────────────────────────────────────────────────────
+
+  Future<void> startRegistration() async {
+    if (register.running) return;
+    if (serviceConnected) {
+      register.running = true;
+      register.statusLine = '正在启动注册…';
+      notifyListeners();
+      final RegistrationStatus? status = await service.startRegistration(<String, Object?>{
+        'apiBase': register.apiUrl,
+        'domain': register.domain,
+        'headless': register.headless,
+        'accountCount': register.count,
+      });
+      if (status == null) {
+        register.running = false;
+        register.statusLine = '启动失败：本地服务无响应';
+      } else {
+        _applyRegistrationStatus(status);
+        if (status.error != null && status.error!.isNotEmpty) register.running = false;
+      }
+      notifyListeners();
+      return;
+    }
+    register.running = true;
+    register.completed = 0;
+    register.progress = 0;
+    register.statusLine = '注册中 · 0 / ${register.count}';
+    registerLog.add(LogEntry(_now(), '开始注册第 1/${register.count} 个账号。'));
+    notifyListeners();
+    for (int i = 1; i <= register.count; i++) {
+      if (!register.running) break;
+      register.statusLine = '注册中 · $i / ${register.count}';
+      register.currentEmail = 'pen${DateTime.now().millisecond}$i@${register.domain}';
+      registerLog.add(LogEntry(_now(), '正在创建临时邮箱'));
+      notifyListeners();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      if (!register.running) break;
+      registerLog.add(LogEntry(_now(), '邮箱已创建：${register.currentEmail}'));
+      notifyListeners();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      if (!register.running) break;
+      registerLog.add(LogEntry(_now(), '登录链接已生效。'));
+      notifyListeners();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      register.completed = i;
+      register.progress = i / register.count;
+      registerLog.add(LogEntry(_now(), '第 $i / ${register.count} 个账号已保存。'));
+      notifyListeners();
+    }
+    if (register.running) {
+      register.running = false;
+      register.statusLine = '已完成 ${register.completed} 个';
+      registerLog.add(LogEntry(_now(), '批量注册完成，共保存 ${register.completed} 个账号。'));
+    }
+    notifyListeners();
+  }
+
+  void cancelRegistration() {
+    if (!register.running) return;
+    if (serviceConnected) {
+      unawaited(() async {
+        final RegistrationStatus? status = await service.cancelRegistration();
+        if (status != null) _applyRegistrationStatus(status);
+        register.running = false;
+        notifyListeners();
+      }());
+      return;
+    }
+    register.running = false;
+    register.statusLine = '已取消 · 已保存 ${register.completed} 个';
+    registerLog.add(LogEntry(_now(), '注册流程已取消，已保存 ${register.completed} 个账号。'));
+    notifyListeners();
+  }
+
+  void regenerateIdentity() {
+    const List<String> names = <String>['Nova Chen', 'Iris Vale', 'Kai Mori', 'Lena Ortiz', 'Theo Park'];
+    const String chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    final int seed = DateTime.now().millisecondsSinceEpoch;
+    register.displayName = names[seed % names.length];
+    String chunk(int offset) {
+      final StringBuffer buffer = StringBuffer();
+      for (int i = 0; i < 4; i++) {
+        buffer.write(chars[(seed + offset + i * 13) % chars.length]);
+      }
+      return buffer.toString();
+    }
+
+    register.password = '${chunk(0)}-${chunk(7)}-${chunk(19)}';
+    notifyListeners();
+  }
+
+  Future<void> detectDomains() async {
+    if (register.detecting) return;
+    if (serviceConnected) {
+      register.detecting = true;
+      register.statusLine = '正在检测可用域名…';
+      notifyListeners();
+      final ({bool ok, String message, List<String> domains})? result = await service.registrationDomains();
+      register.detecting = false;
+      if (result == null) {
+        register.statusLine = '检测失败：本地服务无响应';
+      } else if (result.ok && result.domains.isNotEmpty) {
+        register.domains
+          ..clear()
+          ..addAll(result.domains);
+        register.domain = result.domains.first;
+        register.statusLine = '检测到 ${result.domains.length} 个可用域名';
+      } else {
+        register.statusLine = result.message.isEmpty ? '没有可用的邮箱后缀' : result.message;
+      }
+      notifyListeners();
+      return;
+    }
+    register.detecting = true;
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    register.detecting = false;
+    register.domain = register.domains.first;
+    notifyListeners();
+  }
+
+  // ── 同步 ────────────────────────────────────────────────────────────────
+
+  Future<void> runSync() async {
+    if (sync.running) return;
+    if (serviceConnected) {
+      sync.running = true;
+      sync.result = '正在同步…';
+      notifyListeners();
+      final ({String message, bool ok, String summary})? report = await service.syncRun(syncBody());
+      sync.running = false;
+      if (report == null) {
+        sync.result = '同步失败：本地服务无响应';
+      } else if (report.ok) {
+        final DateTime n = DateTime.now();
+        sync.lastSync =
+            '今天 ${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}';
+        sync.result = report.summary.isEmpty ? '同步完成' : report.summary;
+        sync.log.add(LogEntry(_now(), sync.result));
+      } else {
+        sync.result = report.message;
+        sync.log.add(LogEntry(_now(), '同步失败：${report.message}'));
+      }
+      notifyListeners();
+      return;
+    }
+    if (sync.running) return;
+    sync.running = true;
+    sync.result = '正在同步…';
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    sync.running = false;
+    final DateTime n = DateTime.now();
+    sync.lastSync = '今天 ${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}';
+    sync.result = '上次同步：上传 2 项，下载 1 项，冲突 0 项';
+    sync.log.add(LogEntry(_now(), '同步完成：上传 2 项，下载 1 项，冲突 0 项'));
+    notifyListeners();
+  }
+
+  Future<void> testSync() async {
+    if (sync.running) return;
+    if (serviceConnected) {
+      sync.running = true;
+      sync.result = '正在测试连接…';
+      notifyListeners();
+      final ({String message, bool ok})? probe = await service.syncTest(syncBody());
+      sync.running = false;
+      if (probe == null) {
+        sync.result = '连接测试失败：本地服务无响应';
+      } else {
+        sync.result = probe.ok ? '连接成功，远端已有同步数据。' : probe.message;
+        sync.log.add(LogEntry(_now(), probe.ok ? '连接测试通过' : '连接测试失败：${probe.message}'));
+      }
+      notifyListeners();
+      return;
+    }
+    if (sync.running) return;
+    sync.running = true;
+    sync.result = '正在测试连接…';
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    sync.running = false;
+    sync.result = '连接成功，远端已有同步数据。';
+    sync.log.add(LogEntry(_now(), '连接成功，远端已有同步数据。'));
+    notifyListeners();
+  }
+
+  /// 页面注销后仍可能有异步请求回来（额度、日志轮询），这里统一挡掉，
+  /// 否则 ChangeNotifier 会在 dispose 之后被通知，测试里表现为 "failed after it had already completed"。
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    service.dispose();
+    themeModeListenable.dispose();
+    super.dispose();
+  }
+}
+
+/// 让所有页面用 `AppScope.of(context)` 拿到同一份状态。
+class AppScope extends InheritedNotifier<AppState> {
+  const AppScope({super.key, required AppState state, required super.child})
+      : super(notifier: state);
+
+  static AppState of(BuildContext context) {
+    final AppScope? scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
+    assert(scope != null, 'AppScope 未挂载');
+    return scope!.notifier!;
+  }
+}

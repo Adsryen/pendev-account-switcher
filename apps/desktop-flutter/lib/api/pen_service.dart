@@ -1,0 +1,594 @@
+import 'dart:convert';
+import 'dart:io';
+
+/// 与本地 C# 服务的桥接。服务地址与令牌来自握手文件，用户不需要手工配置。
+///
+/// 服务不存在时这里返回 null / false，界面继续用演示数据跑，不阻塞 UI。
+class ServiceSnapshot {
+  const ServiceSnapshot({
+    required this.accounts,
+    required this.activeId,
+    required this.previousId,
+    required this.penRunning,
+    required this.autoSwitch,
+    required this.version,
+  });
+
+  final List<ServiceAccount> accounts;
+  final String activeId;
+  final String? previousId;
+  final bool penRunning;
+  final bool autoSwitch;
+  final String version;
+}
+
+class ServiceAccount {
+  const ServiceAccount({
+    required this.id,
+    required this.name,
+    required this.email,
+    required this.hasSession,
+    required this.hasPassword,
+    required this.state,
+  });
+
+  final String id;
+  final String name;
+  final String? email;
+  final bool hasSession;
+  final bool hasPassword;
+  final String state;
+}
+
+/// 同步配置（不含密码/口令明文）。
+class SyncStatus {
+  const SyncStatus({
+    required this.enabled,
+    this.serverUrl,
+    this.userName,
+    required this.hasPassword,
+    required this.remoteDirectory,
+    required this.hasPassphrase,
+    required this.direction,
+    required this.policy,
+    required this.autoSync,
+    required this.intervalMinutes,
+    this.lastSyncUtc,
+    required this.configured,
+  });
+
+  final bool enabled;
+  final String? serverUrl;
+  final String? userName;
+  final bool hasPassword;
+  final String remoteDirectory;
+  final bool hasPassphrase;
+  final int direction;
+  final int policy;
+  final bool autoSync;
+  final int intervalMinutes;
+  final String? lastSyncUtc;
+  final bool configured;
+}
+
+/// 网关接管状态。
+class HandoffStatus {
+  const HandoffStatus({required this.takenOver, this.providerId, this.baseUrl, this.detail});
+
+  final bool takenOver;
+  final String? providerId;
+  final String? baseUrl;
+  final String? detail;
+}
+
+/// 自动注册的配置与运行状态。
+class RegistrationConfigView {
+  const RegistrationConfigView({
+    required this.apiBase,
+    this.domain,
+    required this.randomDomain,
+    required this.headless,
+    required this.accountCount,
+    required this.hasAdminKey,
+    required this.hasSitePassword,
+  });
+
+  final String apiBase;
+  final String? domain;
+  final bool randomDomain;
+  final bool headless;
+  final int accountCount;
+  final bool hasAdminKey;
+  final bool hasSitePassword;
+}
+
+class RegistrationStatus {
+  const RegistrationStatus({
+    required this.running,
+    required this.stage,
+    this.currentEmail,
+    required this.total,
+    required this.completed,
+    this.result,
+    this.error,
+    required this.log,
+  });
+
+  final bool running;
+  final String stage;
+  final String? currentEmail;
+  final int total;
+  final int completed;
+  final String? result;
+  final String? error;
+  final List<String> log;
+}
+
+class ServiceHandle {
+  const ServiceHandle({required this.port, required this.token});
+
+  final int port;
+  final String token;
+
+  String get baseUrl => 'http://127.0.0.1:$port';
+}
+
+/// 单个账号的 MCP 额度。
+class UsageInfo {
+  const UsageInfo({required this.used, required this.limit, required this.state, this.detail});
+
+  final int used;
+  final int limit;
+
+  /// available / exhausted / none / failed / loading
+  final String state;
+  final String? detail;
+
+  bool get hasQuota => limit > 0;
+}
+
+/// 模拟网关状态。
+class GatewayStatus {
+  const GatewayStatus({
+    required this.running,
+    required this.endpoint,
+    required this.port,
+    required this.api,
+    this.baseUrl,
+    this.model,
+    this.token,
+    required this.autoStart,
+  });
+
+  final bool running;
+  final String endpoint;
+  final int port;
+  final String api;
+  final String? baseUrl;
+  final String? model;
+  final String? token;
+  final bool autoStart;
+}
+
+/// MCP 代理状态。
+class McpStatus {
+  const McpStatus({
+    required this.running,
+    required this.endpoint,
+    required this.listenAll,
+    required this.port,
+    this.clientAddress,
+    this.token,
+    this.targetFile,
+    this.command,
+    this.args = const <String>[],
+    required this.available,
+    this.message,
+  });
+
+  final bool running;
+  final String endpoint;
+  final bool listenAll;
+  final int port;
+  final String? clientAddress;
+  final String? token;
+  final String? targetFile;
+  final String? command;
+  final List<String> args;
+  final bool available;
+  final String? message;
+}
+
+class PenServiceClient {
+  PenServiceClient({this.timeout = const Duration(seconds: 3)});
+
+  final Duration timeout;
+  ServiceHandle? _handle;
+  final HttpClient _http = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+
+  bool get connected => _handle != null;
+
+  /// 握手文件位置与服务端 `PenService.DiscoveryPath` 一致。
+  static File get discoveryFile {
+    final String local = Platform.environment['LOCALAPPDATA'] ??
+        '${Platform.environment['USERPROFILE']}\\AppData\\Local';
+    return File('$local\\PenAccountSwitcher\\service.json');
+  }
+
+  /// 读取握手文件并做一次 health 探测；失败返回 false，并保留旧连接状态。
+  Future<bool> ensureService() async {
+    if (await probe()) return true;
+    // 服务没起来就自己拉起来：先看显式覆盖，再看与前端同目录、安装目录。
+    for (final String path in _serviceCandidates()) {
+      if (!File(path).existsSync()) continue;
+      try {
+        await Process.start(path, const <String>['--serve'], mode: ProcessStartMode.detached);
+      } on Object {
+        continue;
+      }
+      for (int i = 0; i < 25; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (await probe()) return true;
+      }
+    }
+    return probe();
+  }
+
+  static List<String> _serviceCandidates() {
+    final List<String> candidates = <String>[];
+    final String? override = Platform.environment['PEN_SWITCHER_EXE'];
+    if (override != null && override.isNotEmpty) candidates.add(override);
+    final String exeDir = File(Platform.resolvedExecutable).parent.path;
+    candidates.add('$exeDir\\PenAccountSwitcher.exe');
+    candidates.add('$exeDir\\..\\PenAccountSwitcher.exe');
+    final String? local = Platform.environment['LOCALAPPDATA'];
+    if (local != null) {
+      candidates.add('$local\\Programs\\PenAccountSwitcher\\PenAccountSwitcher.exe');
+      candidates.add('$local\\PenAccountSwitcher\\PenAccountSwitcher.exe');
+    }
+    return candidates;
+  }
+
+  Future<bool> probe() async {
+    final File file = discoveryFile;
+    if (!file.existsSync()) {
+      _handle = null;
+      return false;
+    }
+    try {
+      final Map<String, dynamic> raw =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final int? port = (raw['port'] as num?)?.toInt();
+      final String? token = raw['token'] as String?;
+      if (port == null || token == null) {
+        _handle = null;
+        return false;
+      }
+      _handle = ServiceHandle(port: port, token: token);
+      final Map<String, dynamic>? health = await _get('/api/health');
+      if (health == null || health['ok'] != true) {
+        // 握手文件在但服务已经没了（上次异常退出）：清掉，免得下次又读到死端口。
+        _handle = null;
+        try {
+          file.deleteSync();
+        } on Object {
+          // 删不掉不影响后续探测与自启。
+        }
+        return false;
+      }
+      return true;
+    } on Object {
+      _handle = null;
+      return false;
+    }
+  }
+
+  Future<ServiceSnapshot?> snapshot() async {
+    final Map<String, dynamic>? json = await _get('/api/accounts');
+    if (json == null) return null;
+    final List<dynamic> rawAccounts = (json['accounts'] as List<dynamic>?) ?? <dynamic>[];
+    return ServiceSnapshot(
+      version: (json['version'] as String?) ?? '',
+      penRunning: json['penRunning'] == true,
+      autoSwitch: json['autoSwitchWhenExhausted'] == true,
+      activeId: (json['activeId'] as String?) ?? '',
+      previousId: _emptyToNull(json['previousId'] as String?),
+      accounts: rawAccounts
+          .whereType<Map<String, dynamic>>()
+          .map((Map<String, dynamic> a) => ServiceAccount(
+                id: (a['id'] as String?) ?? '',
+                name: (a['name'] as String?) ?? '',
+                email: a['email'] as String?,
+                hasSession: a['hasSession'] == true,
+                hasPassword: a['hasPassword'] == true,
+                state: (a['state'] as String?) ?? 'localOnly',
+              ))
+          .toList(growable: false),
+    );
+  }
+
+  /// 逐账号额度。服务端会为每个账号单独请求，失败账号降级成 none/failed。
+  /// 额度是多次外部请求，超时给得比普通接口宽。
+  Future<Map<String, UsageInfo>?> usage() async {
+    final Map<String, dynamic>? json = await _get('/api/usage', timeout: const Duration(seconds: 30));
+    if (json == null) return null;
+    final List<dynamic> items = (json['items'] as List<dynamic>?) ?? <dynamic>[];
+    final Map<String, UsageInfo> result = <String, UsageInfo>{};
+    for (final dynamic raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      final String? id = raw['id'] as String?;
+      if (id == null) continue;
+      result[id] = UsageInfo(
+        used: (raw['used'] as num?)?.toInt() ?? 0,
+        limit: (raw['limit'] as num?)?.toInt() ?? 0,
+        state: (raw['state'] as String?) ?? 'none',
+        detail: raw['detail'] as String?,
+      );
+    }
+    return result;
+  }
+
+  Future<bool> recordCurrent() async => await _post('/api/accounts/record', <String, Object?>{}) != null;
+
+  Future<bool> switchTo(String id) async => await _post('/api/accounts/switch', <String, Object?>{'id': id}) != null;
+
+  Future<bool> rename(String id, String name) async =>
+      await _post('/api/accounts/rename', <String, Object?>{'id': id, 'name': name}) != null;
+
+  Future<bool> delete(String id) async => await _post('/api/accounts/delete', <String, Object?>{'id': id}) != null;
+
+  /// Guid.Empty 在服务端表示「没有上一个账号」，这里统一成 null。
+  static String? _emptyToNull(String? value) {
+    if (value == null) return null;
+    return value.replaceAll('-', '').replaceAll('0', '').isEmpty ? null : value;
+  }
+
+  Future<GatewayStatus?> gateway() async => _gatewayFrom(await _get('/api/gateway'));
+
+  Future<GatewayStatus?> startGateway({int? port, String? api, String? baseUrl, String? model, bool? autoStart}) async {
+    final Map<String, Object?> body = <String, Object?>{};
+    if (port != null) body['port'] = port;
+    if (api != null) body['api'] = api;
+    if (baseUrl != null) body['baseUrl'] = baseUrl;
+    if (model != null) body['model'] = model;
+    if (autoStart != null) body['autoStart'] = autoStart;
+    return _gatewayFrom(await _post('/api/gateway/start', body));
+  }
+
+  Future<GatewayStatus?> stopGateway() async => _gatewayFrom(await _post('/api/gateway/stop', const <String, Object?>{}));
+
+  Future<GatewayStatus?> rotateGatewayToken() async => _gatewayFrom(await _post('/api/gateway/token', const <String, Object?>{}));
+
+  /// 测试上游：返回 ok / message，可选带上模型清单。
+  Future<({bool ok, String message, List<String> models})?> gatewayTest({String? baseUrl, String? key}) =>
+      _gatewayProbe('/api/gateway/test', baseUrl, key);
+
+  Future<({bool ok, String message, List<String> models})?> gatewayModels({String? baseUrl, String? key}) =>
+      _gatewayProbe('/api/gateway/models', baseUrl, key);
+
+  Future<({bool ok, String message, List<String> models})?> _gatewayProbe(
+      String path, String? baseUrl, String? key) async {
+    final Map<String, Object?> body = <String, Object?>{};
+    if (baseUrl != null && baseUrl.isNotEmpty) body['baseUrl'] = baseUrl;
+    if (key != null && key.isNotEmpty) body['key'] = key;
+    final Map<String, dynamic>? json = await _post(path, body, timeout: const Duration(seconds: 25));
+    if (json == null) return null;
+    final List<dynamic> raw = (json['models'] as List<dynamic>?) ?? <dynamic>[];
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] as String?) ?? '',
+      models: raw.whereType<String>().toList(growable: false),
+    );
+  }
+
+  /// 向临时邮箱服务要可用后缀。
+  Future<({bool ok, String message, List<String> domains})?> registrationDomains() async {
+    final Map<String, dynamic>? json = await _get('/api/registration/domains', timeout: const Duration(seconds: 30));
+    if (json == null) return null;
+    final List<dynamic> raw = (json['domains'] as List<dynamic>?) ?? <dynamic>[];
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] as String?) ?? '',
+      domains: raw.whereType<String>().toList(growable: false),
+    );
+  }
+
+  Future<McpStatus?> mcp() async => _mcpFrom(await _get('/api/mcp'));
+
+  Future<McpStatus?> startMcp({bool? listenAll, int? port, String? clientAddress, String? targetFile}) async {
+    final Map<String, Object?> body = <String, Object?>{};
+    if (listenAll != null) body['listenAll'] = listenAll;
+    if (port != null) body['port'] = port;
+    if (clientAddress != null) body['clientAddress'] = clientAddress;
+    if (targetFile != null) body['targetFile'] = targetFile;
+    return _mcpFrom(await _post('/api/mcp/start', body, timeout: const Duration(seconds: 40)));
+  }
+
+  Future<McpStatus?> stopMcp() async => _mcpFrom(await _post('/api/mcp/stop', const <String, Object?>{}));
+
+  Future<McpStatus?> rotateMcpToken() async => _mcpFrom(await _post('/api/mcp/token', const <String, Object?>{}));
+
+  Future<HandoffStatus?> handoff() async => _handoffFrom(await _get('/api/handoff'));
+
+  Future<HandoffStatus?> takeover() async => _handoffFrom(await _post('/api/handoff/takeover', const <String, Object?>{}));
+
+  /// 注册：配置 + 运行状态一起返回。
+  Future<({RegistrationConfigView config, RegistrationStatus state})?> registration() async {
+    final Map<String, dynamic>? json = await _get('/api/registration');
+    if (json == null) return null;
+    final Object? rawConfig = json['config'];
+    final Object? rawState = json['state'];
+    if (rawConfig is! Map<String, dynamic> || rawState is! Map<String, dynamic>) return null;
+    return (
+      config: RegistrationConfigView(
+        apiBase: (rawConfig['apiBase'] as String?) ?? '',
+        domain: rawConfig['domain'] as String?,
+        randomDomain: rawConfig['randomDomain'] == true,
+        headless: rawConfig['headless'] == true,
+        accountCount: (rawConfig['accountCount'] as num?)?.toInt() ?? 1,
+        hasAdminKey: rawConfig['hasAdminKey'] == true,
+        hasSitePassword: rawConfig['hasSitePassword'] == true,
+      ),
+      state: _registrationStateFrom(rawState),
+    );
+  }
+
+  Future<RegistrationStatus?> startRegistration(Map<String, Object?> body) async =>
+      _statusFrom(await _post('/api/registration/start', body, timeout: const Duration(seconds: 30)));
+
+  Future<RegistrationStatus?> cancelRegistration() async =>
+      _statusFrom(await _post('/api/registration/cancel', const <String, Object?>{}));
+
+  static RegistrationStatus? _statusFrom(Map<String, dynamic>? json) =>
+      json == null ? null : _registrationStateFrom(json);
+
+  static RegistrationStatus _registrationStateFrom(Map<String, dynamic> json) {
+    final List<dynamic> log = (json['log'] as List<dynamic>?) ?? <dynamic>[];
+    return RegistrationStatus(
+      running: json['running'] == true,
+      stage: (json['stage'] as String?) ?? '',
+      currentEmail: json['currentEmail'] as String?,
+      total: (json['total'] as num?)?.toInt() ?? 0,
+      completed: (json['completed'] as num?)?.toInt() ?? 0,
+      result: json['result'] as String?,
+      error: json['error'] as String?,
+      log: log.whereType<String>().toList(growable: false),
+    );
+  }
+
+  Future<HandoffStatus?> restoreHandoff() async =>
+      _handoffFrom(await _post('/api/handoff/restore', const <String, Object?>{}));
+
+  static HandoffStatus? _handoffFrom(Map<String, dynamic>? json) {
+    if (json == null) return null;
+    // 接管/还原接口把状态放在 state 里，查询接口直接返回状态本身。
+    final Object? raw = json['state'] ?? json;
+    if (raw is! Map<String, dynamic>) return null;
+    return HandoffStatus(
+      takenOver: raw['takenOver'] == true,
+      providerId: raw['providerId'] as String?,
+      baseUrl: raw['baseUrl'] as String?,
+      detail: raw['detail'] as String?,
+    );
+  }
+
+  Future<SyncStatus?> sync() async => _syncFrom(await _get('/api/sync'));
+
+  Future<SyncStatus?> saveSync(Map<String, Object?> body) async =>
+      _syncFrom(await _post('/api/sync', body));
+
+  /// 连接测试与同步都可能跑十几秒，超时放宽。
+  Future<({bool ok, String message})?> syncTest(Map<String, Object?> body) async {
+    final Map<String, dynamic>? json =
+        await _post('/api/sync/test', body, timeout: const Duration(seconds: 60));
+    if (json == null) return null;
+    return (ok: json['ok'] == true, message: (json['message'] as String?) ?? '');
+  }
+
+  Future<({bool ok, String message, String summary})?> syncRun(Map<String, Object?> body) async {
+    final Map<String, dynamic>? json =
+        await _post('/api/sync/run', body, timeout: const Duration(seconds: 120));
+    if (json == null) return null;
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] as String?) ?? '',
+      summary: (json['summary'] as String?) ?? '',
+    );
+  }
+
+  Future<List<String>> syncLog() async {
+    final Map<String, dynamic>? json = await _get('/api/sync/log');
+    final List<dynamic> lines = (json?['lines'] as List<dynamic>?) ?? <dynamic>[];
+    return lines.whereType<String>().toList(growable: false);
+  }
+
+  static SyncStatus? _syncFrom(Map<String, dynamic>? json) {
+    if (json == null) return null;
+    return SyncStatus(
+      enabled: json['enabled'] == true,
+      serverUrl: json['serverUrl'] as String?,
+      userName: json['userName'] as String?,
+      hasPassword: json['hasPassword'] == true,
+      remoteDirectory: (json['remoteDirectory'] as String?) ?? '',
+      hasPassphrase: json['hasPassphrase'] == true,
+      direction: (json['direction'] as num?)?.toInt() ?? 0,
+      policy: (json['policy'] as num?)?.toInt() ?? 0,
+      autoSync: json['autoSync'] == true,
+      intervalMinutes: (json['intervalMinutes'] as num?)?.toInt() ?? 15,
+      lastSyncUtc: json['lastSyncUtc'] as String?,
+      configured: json['configured'] == true,
+    );
+  }
+
+  static GatewayStatus? _gatewayFrom(Map<String, dynamic>? json) {
+    if (json == null) return null;
+    return GatewayStatus(
+      running: json['running'] == true,
+      endpoint: (json['endpoint'] as String?) ?? '',
+      port: (json['port'] as num?)?.toInt() ?? 0,
+      api: (json['api'] as String?) ?? '',
+      baseUrl: json['baseUrl'] as String?,
+      model: json['model'] as String?,
+      token: json['token'] as String?,
+      autoStart: json['autoStart'] == true,
+    );
+  }
+
+  static McpStatus? _mcpFrom(Map<String, dynamic>? json) {
+    if (json == null) return null;
+    return McpStatus(
+      running: json['running'] == true,
+      endpoint: (json['endpoint'] as String?) ?? '',
+      listenAll: json['listenAll'] == true,
+      port: (json['port'] as num?)?.toInt() ?? 0,
+      clientAddress: json['clientAddress'] as String?,
+      token: json['token'] as String?,
+      targetFile: json['targetFile'] as String?,
+      command: json['command'] as String?,
+      args: ((json['arguments'] as List<dynamic>?) ?? <dynamic>[]).whereType<String>().toList(growable: false),
+      available: json['available'] == true,
+      message: json['message'] as String?,
+    );
+  }
+
+  Future<Map<String, dynamic>?> _get(String path, {Duration? timeout}) async {
+    final ServiceHandle? handle = _handle;
+    if (handle == null) return null;
+    final Duration limit = timeout ?? this.timeout;
+    try {
+      final HttpClientRequest request =
+          await _http.getUrl(Uri.parse('${handle.baseUrl}$path')).timeout(limit);
+      request.headers.set('X-Pen-Token', handle.token);
+      final HttpClientResponse response = await request.close().timeout(limit);
+      final String body = await response.transform(utf8.decoder).join().timeout(limit);
+      if (response.statusCode != 200) return null;
+      final Object? decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> _post(String path, Map<String, Object?> payload,
+      {Duration? timeout}) async {
+    final ServiceHandle? handle = _handle;
+    if (handle == null) return null;
+    final Duration limit = timeout ?? this.timeout;
+    try {
+      final HttpClientRequest request =
+          await _http.postUrl(Uri.parse('${handle.baseUrl}$path')).timeout(limit);
+      request.headers.set('X-Pen-Token', handle.token);
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode(payload));
+      final HttpClientResponse response = await request.close().timeout(limit);
+      final String body = await response.transform(utf8.decoder).join().timeout(limit);
+      if (response.statusCode != 200) return null;
+      final Object? decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  void dispose() => _http.close(force: true);
+}

@@ -1,0 +1,16 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # Flutter 3.50 起 package:flutter/material.dart 被标记为迁移到 material_ui；
+    # 本工程沿用稳定的 material 入口，这条迁移提示不再逐文件报。
+    deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - windows/**
+
+linter:
+  rules:
+    prefer_const_constructors: true
+    prefer_const_literals_to_create_immutables: true
+    avoid_print: true
