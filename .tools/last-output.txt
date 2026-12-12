@@ -1,0 +1,6 @@
+OK
+
+Global variables (e.g. root) carry over to subsequent calls!
+
+## Print output
+运行角标总数 4
