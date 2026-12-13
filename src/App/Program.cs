@@ -17,44 +17,34 @@ internal static class Program
         // 联调用的临时 WebDAV 夹具：把 127.0.0.1 上的临时目录当远端，
         // 只用于验证同步链路，不接触任何真实服务器。
         if (args.Length >= 1 && args[0] == "--dav-fixture") return DavFixture.Run();
-        // 默认入口：装了 Flutter 前端就转过去，旧界面收在 --legacy-ui 后面。
-        // 安装包里前端在 ui 子目录，便携包里和本 exe 同层，两处都找。
-        if (!(args.Length >= 1 && args[0] == "--legacy-ui"))
-        {
-            string baseDir = AppContext.BaseDirectory;
-            foreach (string candidate in new[] { Path.Combine(baseDir, "pen_accounts.exe"), Path.Combine(baseDir, "ui", "pen_accounts.exe") })
-            {
-                if (!File.Exists(candidate)) continue;
-                try
-                {
-                    Process.Start(new ProcessStartInfo(candidate) { WorkingDirectory = Path.GetDirectoryName(candidate)!, UseShellExecute = true });
-                    return 0;
-                }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
-                {
-                    // 前端起不来就继续走下面的旧界面。
-                }
-                break;
-            }
-        }
+        // 诊断与自检入口（内部工具，不对外）：--self-test / --sync-check 等会用到旧界面控件。
         if (args.Length == 2 && args[0] == "--self-test") return Fixture.Run(args[1]);
         if (args.Length == 4 && args[0] == "--gateway-check") return GatewayCheck.Run(int.Parse(args[1]), int.Parse(args[2]), args[3]);
         if (args.Length == 2 && args[0] == "--page-timing") return PageTiming.Run(args[1]);
         if (args.Length == 2 && args[0] == "--layout-check") return LayoutCheck.Run(args[1]);
         if (args.Length == 2 && args[0] == "--warmup-check") return WarmupCheck.Run(args[1]);
         if (args.Length == 2 && args[0] == "--sync-check") return SyncCheck.Run(args[1]);
-        try
+
+        // 默认入口只认 Flutter 前端：安装包在 ui 子目录，便携包和本 exe 同层。
+        string baseDir = AppContext.BaseDirectory;
+        foreach (string candidate in new[] { Path.Combine(baseDir, "pen_accounts.exe"), Path.Combine(baseDir, "ui", "pen_accounts.exe") })
         {
-            using var instance = new Mutex(false, @"Local\PenDev.AccountSwitcher.UI.v1");
-            bool acquired;
-            try { acquired = instance.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
-            if (!acquired) { MessageBox.Show("切换器已经打开。请使用现有窗口。", "Pen 账号切换器"); return 0; }
-            Appearance.Load();
-            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pencil");
-            Application.Run(new SwitcherForm(new ProfileStore(root, PenClient.IsRunning), PenClient.IsRunning, PenClient.Launch));
-            return 0;
+            if (!File.Exists(candidate)) continue;
+            try
+            {
+                Process.Start(new ProcessStartInfo(candidate) { WorkingDirectory = Path.GetDirectoryName(candidate)!, UseShellExecute = true });
+                return 0;
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+            {
+                MessageBox.Show($"界面启动失败：{e.Message}。请重新安装。", "Pen 账号切换器", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
         }
-        catch (Exception e) { MessageBox.Show(e.Message, "Pen 账号切换器", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
+
+        // 找不到前端就明确报错：旧界面已经不再随程序启动。
+        MessageBox.Show("找不到 ui\\pen_accounts.exe，请重新安装 Pen 账号切换器。", "Pen 账号切换器", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        return 1;
     }
 }
 

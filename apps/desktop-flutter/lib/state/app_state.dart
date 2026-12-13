@@ -113,7 +113,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 离线（没连服务）时兜底显示的产品版本；连上服务后以服务回报的版本为准。
-  static const String version = 'v0.1.2';
+  static const String version = 'v0.1.3';
   static const String build = 'r24';
 
   /// 服务回报的版本，连上后填。

@@ -9,12 +9,9 @@
     <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Pen Account Switcher">
-        <!-- 服务与旧界面：不带参数默认转到 Flutter 前端，传 legacy-ui 参数才开旧界面 -->
+        <!-- 服务 exe：默认入口会转到 ui 子目录的前端，不再暴露旧界面快捷方式 -->
         <Component Id="Application" Guid="E3D7C871-A65B-49D6-ADD2-4381BE90B129">
-          <File Id="SwitcherExe" Source="$(PublishDir)\PenAccountSwitcher.exe" KeyPath="yes">
-            <Shortcut Id="LegacyStartMenu" Directory="ProgramMenuFolder" Name="Pen Account Switcher (旧版界面)"
-                      Advertise="yes" Icon="PenIcon.exe" WorkingDirectory="INSTALLFOLDER" />
-          </File>
+          <File Id="SwitcherExe" Source="$(PublishDir)\PenAccountSwitcher.exe" KeyPath="yes" />
         </Component>
         <!-- Flutter 前端装进 ui 子目录，文件清单由 packaging/flutter-fragment.ps1 在构建时生成 -->
         <Directory Id="FlutterDir" Name="ui" />

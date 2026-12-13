@@ -47,7 +47,11 @@ foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($destination)) {
 # Windows PowerShell 5.1 没有 Directory::CreateTempSubdirectory，这里手工建临时目录，7.x 与 5.1 都能跑。
 $work = Join-Path ([IO.Path]::GetTempPath()) ('pen-package-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($work) | Out-Null
-$publish = Join-Path $work 'app'
+# 发布到仓库内的 dist\service（已 gitignore）：本地重打包与 CI 的下一步都能直接复用，
+# 不会出现「临时目录一删，前端便携包就找不到服务 exe」的情况。
+$publish = Join-Path $root 'dist\service'
+if (Test-Path -LiteralPath $publish) { Remove-Item -LiteralPath $publish -Recurse -Force }
+[IO.Directory]::CreateDirectory($publish) | Out-Null
 $stem = "PenAccountSwitcher-$version-r$revision-win-x64"
 function Confirm-Exit([string]$step) { if ($LASTEXITCODE -ne 0) { throw "$step exited with $LASTEXITCODE" } }
 Push-Location $root

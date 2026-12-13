@@ -12,19 +12,40 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      # 版本与本地开发保持一致，升级时两边一起改。
-      - uses: subosito/flutter-action@v2
+      - uses: actions/cache@v4
         with:
-          flutter-version: '3.50.3'
-          channel: stable
-          cache: true
+          path: C:\flutter
+          key: flutter-3.50.3-windows
+      # 直接下官方 zip 并解压：第三方 action 在 runner 上偶发找不到命令（exit 127），
+      # 这里自己装，报错信息也在自己的日志里。
+      - name: Install Flutter 3.50.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'C:\flutter\bin\flutter.bat')) {
+            $zip = Join-Path $env:RUNNER_TEMP 'flutter.zip'
+            $url = 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip'
+            Write-Host "下载 $url"
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            & tar.exe -xf $zip -C C:\
+            if (-not (Test-Path 'C:\flutter\bin\flutter.bat')) { throw 'Flutter 解压后找不到 flutter.bat' }
+          }
+          "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Flutter version and doctor
+        shell: pwsh
+        run: |
+          flutter --version
+          flutter doctor -v
       - name: Flutter analyze and tests
         shell: pwsh
         working-directory: apps/desktop-flutter
         run: |
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw "flutter pub get 失败（exit $LASTEXITCODE）" }
           flutter analyze
+          if ($LASTEXITCODE -ne 0) { throw "flutter analyze 失败（exit $LASTEXITCODE）" }
           flutter test
+          if ($LASTEXITCODE -ne 0) { throw "flutter test 失败（exit $LASTEXITCODE）" }
   package:
     needs: test
     runs-on: windows-2022
@@ -33,16 +54,29 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - uses: subosito/flutter-action@v2
+      - uses: actions/cache@v4
         with:
-          flutter-version: '3.50.3'
-          channel: stable
-          cache: true
-      # MSI 与便携包：脚本内部会构建 Flutter 并把 ui\ 目录带进安装包
+          path: C:\flutter
+          key: flutter-3.50.3-windows
+      - name: Install Flutter 3.50.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'C:\flutter\bin\flutter.bat')) {
+            $zip = Join-Path $env:RUNNER_TEMP 'flutter.zip'
+            $url = 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip'
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            & tar.exe -xf $zip -C C:\
+            if (-not (Test-Path 'C:\flutter\bin\flutter.bat')) { throw 'Flutter 解压后找不到 flutter.bat' }
+          }
+          "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Enable Windows desktop target
+        shell: pwsh
+        run: flutter config --enable-windows-desktop
+      # MSI 与便携包：脚本内部会构建 Flutter，并把服务发布到 dist\service 供下一步复用
       - name: Build MSI and portable ZIP
         shell: pwsh
         run: ./packaging/build-release.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory "$env:RUNNER_TEMP/release-assets" -CreatePortableZip
-      # 单独再出一个只含前端的便携包（复用上一步的构建结果）
       - name: Package Flutter front-end bundle
         shell: pwsh
         run: ./packaging/build-flutter.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory "$env:RUNNER_TEMP/flutter-assets" -SkipBuild
@@ -73,4 +107,10 @@ jobs:
       - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release 已存在，改为上传覆盖"
+            gh release upload "$GITHUB_REF_NAME" assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          fi
