@@ -113,19 +113,20 @@ internal sealed class RegistrationRunner
                 if (candidates.Count == 0) throw new InvalidOperationException("临时邮箱服务没有返回可用的邮箱后缀。");
             }
 
+            var archived = new List<string>();
             for (int index = 1; index <= config.AccountCount; index++)
             {
                 token.ThrowIfCancellationRequested();
                 string name = RegistrationPage.GenerateDisplayName();
                 string password = RegistrationPage.GeneratePassword();
                 Append($"开始注册第 {index}/{config.AccountCount} 个账号。");
-                await RegisterOneAsync(config, candidates, mail, penHttp, index, config.AccountCount, name, password, token);
+                archived.Add(await RegisterOneAsync(config, candidates, mail, penHttp, index, config.AccountCount, name, password, token));
                 Completed++;
                 Append($"第 {index}/{config.AccountCount} 个账号已保存。");
             }
 
             Stage = config.AccountCount == 1 ? "注册完成" : $"批量注册完成（{Completed}/{config.AccountCount}）";
-            Result = $"本次已保存 {Completed} 个账号。";
+            Result = VerifyArchived(archived);
             Append(Result);
         }
         catch (OperationCanceledException)
@@ -142,7 +143,43 @@ internal sealed class RegistrationRunner
         }
     }
 
-    private async Task RegisterOneAsync(RegistrationConfig config, IReadOnlyList<string>? candidates, TempMailClient mail,
+    /// <summary>
+    /// 收尾自检：把账号库重新读一遍，确认这批账号真的落在库里。
+    /// 只信 ImportSession 的返回值时，出了问题日志照样显示「已保存」，界面上却看不到。
+    /// </summary>
+    private string VerifyArchived(IReadOnlyCollection<string> emails)
+    {
+        if (emails.Count == 0) return "本次没有保存账号。";
+        Catalog library;
+        try
+        {
+            library = ReadLibrary();
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            Append("读取账号库失败，未能核对入库结果：" + e.Message);
+            return $"已提交保存 {emails.Count} 个账号，但账号库读取失败，请稍后重试。";
+        }
+        int missing = emails.Count(email =>
+            !library.Slots.Any(slot => StringComparer.OrdinalIgnoreCase.Equals(slot.Email, email)));
+        if (missing == 0) return $"本次已保存 {emails.Count} 个账号，账号库现有 {library.Slots.Count} 个。";
+        Append($"账号库核对：{missing}/{emails.Count} 个账号缺失。");
+        return $"本次提交 {emails.Count} 个账号，其中 {missing} 个没有出现在账号库里，请检查 profiles.json。";
+    }
+
+    /// <summary>
+    /// 账号库的写锁是排他的，界面恰好在这一刻刷新账号列表时会撞上；退几步重试比直接报错好。
+    /// </summary>
+    private Catalog ReadLibrary()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return store.Read(); }
+            catch (IOException) when (attempt < 4) { Thread.Sleep(150); }
+        }
+    }
+
+    private async Task<string> RegisterOneAsync(RegistrationConfig config, IReadOnlyList<string>? candidates, TempMailClient mail,
         HttpClient penHttp, int index, int total, string registrationName, string registrationPassword, CancellationToken token)
     {
         void Progress(string value) => Report(total > 1 ? $"第 {index}/{total} 个账号：{value}" : value);
@@ -260,6 +297,7 @@ internal sealed class RegistrationRunner
             CurrentEmail = session.Email;
             Result = $"账号 {slot.Name} 已保存。";
             Append(keptCurrent ? "账号已归档；当前运行中的 Pen 会话保持不变。" : "账号会话已写入并归档。");
+            return slot.Email ?? session.Email;
         }
         finally
         {

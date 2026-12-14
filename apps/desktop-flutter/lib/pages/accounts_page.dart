@@ -306,6 +306,10 @@ class _IdentityHero extends StatelessWidget {
               : (state.serviceConnected ? '正在读取额度…' : '无限制额度 · 不参与自动轮换'),
           style: T.small(active.nearLimit ? p.warn : p.textSub),
         ),
+        if (active.resetHint != null) ...<Widget>[
+          const SizedBox(height: 4),
+          Text('额度 ${active.resetHint!}', style: T.monoText(p.textFaint, size: 9.5)),
+        ],
       ],
     );
 
@@ -668,6 +672,16 @@ class _AccountCardState extends State<_AccountCard> {
                       )
                     else
                       const TrackLine(),
+                    // 额度什么时候回满，直接写在额度条下面，省得去 pen.dev 里翻。
+                    if (slot.resetHint != null) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Text(
+                        slot.resetHint!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.monoText(near ? p.warn : p.textFaint, size: 9),
+                      ),
+                    ],
                   ],
                 ),
               ),

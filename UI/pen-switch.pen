@@ -15372,6 +15372,74 @@
                         },
                         {
                           "type": "frame",
+                          "id": "NZyfm",
+                          "name": "开关 · 程序运行后自动启动 MCP 代理",
+                          "width": "fill_container",
+                          "height": 44,
+                          "gap": 12,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "hxAuB",
+                              "name": "文案列",
+                              "width": "fill_container",
+                              "height": 40,
+                              "layout": "vertical",
+                              "gap": 2,
+                              "justifyContent": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "JVNLe",
+                                  "name": "开关名",
+                                  "fill": "#ECEAF6",
+                                  "fontFamily": "$m-font",
+                                  "fontSize": 13,
+                                  "fontWeight": "normal",
+                                  "content": "程序运行后自动启动 MCP 代理"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "bQWkc",
+                                  "name": "开关说明",
+                                  "fill": "#A8A2C2",
+                                  "fontFamily": "$m-font",
+                                  "fontSize": 11,
+                                  "fontWeight": "normal",
+                                  "content": "本地服务启动后自动拉起代理，另一台设备的客户端免手动开启"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "zAyPo",
+                              "name": "开关",
+                              "width": 40,
+                              "height": 24,
+                              "stroke": "#4A4663",
+                              "strokeWidth": 1,
+                              "fill": "#22212F",
+                              "cornerRadius": 999,
+                              "layout": "none",
+                              "children": [
+                                {
+                                  "type": "rectangle",
+                                  "id": "xQmby",
+                                  "x": 3,
+                                  "y": 3,
+                                  "name": "滑块",
+                                  "width": 18,
+                                  "height": 18,
+                                  "fill": "#4A4663",
+                                  "cornerRadius": 999
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
                           "id": "dBtOr",
                           "name": "代理按钮",
                           "width": "fill_container",
@@ -15379,42 +15447,6 @@
                           "gap": 10,
                           "alignItems": "center",
                           "children": [
-                            {
-                              "type": "frame",
-                              "id": "HL7bQ",
-                              "name": "按钮 · 启动代理",
-                              "height": 40,
-                              "fill": "#35E0D0",
-                              "cornerRadius": 999,
-                              "gap": 6,
-                              "padding": [
-                                0,
-                                14
-                              ],
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "ZqrVZ",
-                                  "name": "图标",
-                                  "width": 16,
-                                  "height": 16,
-                                  "library": "Material Symbols Rounded",
-                                  "icon": "play_arrow",
-                                  "fill": "#05110F"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "E7MCRg",
-                                  "name": "文案",
-                                  "fill": "#05110F",
-                                  "fontFamily": "$m-font",
-                                  "fontSize": 12.5,
-                                  "fontWeight": "600",
-                                  "content": "启动代理"
-                                }
-                              ]
-                            },
                             {
                               "type": "frame",
                               "id": "Y9qE2",
@@ -15448,42 +15480,6 @@
                                   "fontSize": 12.5,
                                   "fontWeight": "600",
                                   "content": "停止代理"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "lgqRH",
-                              "name": "按钮 · 生成令牌",
-                              "height": 40,
-                              "fill": "#00000000",
-                              "cornerRadius": 999,
-                              "gap": 6,
-                              "padding": [
-                                0,
-                                14
-                              ],
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "JeaVK",
-                                  "name": "图标",
-                                  "width": 16,
-                                  "height": 16,
-                                  "library": "Material Symbols Rounded",
-                                  "icon": "autorenew",
-                                  "fill": "#35E0D0"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "ftHgR",
-                                  "name": "文案",
-                                  "fill": "#35E0D0",
-                                  "fontFamily": "$m-font",
-                                  "fontSize": 12.5,
-                                  "fontWeight": "600",
-                                  "content": "生成令牌"
                                 }
                               ]
                             },
@@ -17354,6 +17350,74 @@
                         },
                         {
                           "type": "frame",
+                          "id": "X8P1t",
+                          "name": "开关 · 程序运行后自动启动 MCP 代理",
+                          "width": "fill_container",
+                          "height": 44,
+                          "gap": 12,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "37Jdh",
+                              "name": "文案列",
+                              "width": "fill_container",
+                              "height": 40,
+                              "layout": "vertical",
+                              "gap": 2,
+                              "justifyContent": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "xglnb",
+                                  "name": "开关名",
+                                  "fill": "#ECEAF6",
+                                  "fontFamily": "$m-font",
+                                  "fontSize": 13,
+                                  "fontWeight": "normal",
+                                  "content": "程序运行后自动启动 MCP 代理"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "VAB5z",
+                                  "name": "开关说明",
+                                  "fill": "#A8A2C2",
+                                  "fontFamily": "$m-font",
+                                  "fontSize": 11,
+                                  "fontWeight": "normal",
+                                  "content": "本地服务启动后自动拉起代理，另一台设备的客户端免手动开启"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "AxxeK",
+                              "name": "开关",
+                              "width": 40,
+                              "height": 24,
+                              "stroke": "#4A4663",
+                              "strokeWidth": 1,
+                              "fill": "#22212F",
+                              "cornerRadius": 999,
+                              "layout": "none",
+                              "children": [
+                                {
+                                  "type": "rectangle",
+                                  "id": "ZCuyC",
+                                  "x": 3,
+                                  "y": 3,
+                                  "name": "滑块",
+                                  "width": 18,
+                                  "height": 18,
+                                  "fill": "#4A4663",
+                                  "cornerRadius": 999
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
                           "id": "o8Fdv",
                           "name": "代理按钮",
                           "width": "fill_container",
@@ -17399,42 +17463,6 @@
                             },
                             {
                               "type": "frame",
-                              "id": "v9yOgt",
-                              "name": "按钮 · 停止代理",
-                              "height": 40,
-                              "fill": "#22212F",
-                              "cornerRadius": 999,
-                              "gap": 6,
-                              "padding": [
-                                0,
-                                14
-                              ],
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "eEzfw",
-                                  "name": "图标",
-                                  "width": 16,
-                                  "height": 16,
-                                  "library": "Material Symbols Rounded",
-                                  "icon": "stop",
-                                  "fill": "#35E0D0"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "F5iWl6",
-                                  "name": "文案",
-                                  "fill": "#A8A2C2",
-                                  "fontFamily": "$m-font",
-                                  "fontSize": 12.5,
-                                  "fontWeight": "600",
-                                  "content": "停止代理"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
                               "id": "nZ7SR",
                               "name": "按钮 · 生成令牌",
                               "height": 40,
@@ -17466,42 +17494,6 @@
                                   "fontSize": 12.5,
                                   "fontWeight": "600",
                                   "content": "生成令牌"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "Mnezn",
-                              "name": "按钮 · 轮转令牌",
-                              "height": 40,
-                              "fill": "#00000000",
-                              "cornerRadius": 999,
-                              "gap": 6,
-                              "padding": [
-                                0,
-                                14
-                              ],
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "GBmbj",
-                                  "name": "图标",
-                                  "width": 16,
-                                  "height": 16,
-                                  "library": "Material Symbols Rounded",
-                                  "icon": "sync",
-                                  "fill": "#35E0D0"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "T9DFU",
-                                  "name": "文案",
-                                  "fill": "#35E0D0",
-                                  "fontFamily": "$m-font",
-                                  "fontSize": 12.5,
-                                  "fontWeight": "600",
-                                  "content": "轮转令牌"
                                 }
                               ]
                             },
@@ -19476,6 +19468,74 @@
                         },
                         {
                           "type": "frame",
+                          "id": "bUAAR",
+                          "name": "开关 · 程序运行后自动启动 MCP 代理",
+                          "width": "fill_container",
+                          "height": 44,
+                          "gap": 12,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "FHOR6",
+                              "name": "文案列",
+                              "width": "fill_container",
+                              "height": 40,
+                              "layout": "vertical",
+                              "gap": 2,
+                              "justifyContent": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "AIM3Z",
+                                  "name": "开关名",
+                                  "fill": "#ECEAF6",
+                                  "fontFamily": "$m-font",
+                                  "fontSize": 13,
+                                  "fontWeight": "normal",
+                                  "content": "程序运行后自动启动 MCP 代理"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "TPhSX",
+                                  "name": "开关说明",
+                                  "fill": "#A8A2C2",
+                                  "fontFamily": "$m-font",
+                                  "fontSize": 11,
+                                  "fontWeight": "normal",
+                                  "content": "本地服务启动后自动拉起代理，另一台设备的客户端免手动开启"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "A8vfn",
+                              "name": "开关",
+                              "width": 40,
+                              "height": 24,
+                              "stroke": "#4A4663",
+                              "strokeWidth": 1,
+                              "fill": "#22212F",
+                              "cornerRadius": 999,
+                              "layout": "none",
+                              "children": [
+                                {
+                                  "type": "rectangle",
+                                  "id": "xtpTf",
+                                  "x": 3,
+                                  "y": 3,
+                                  "name": "滑块",
+                                  "width": 18,
+                                  "height": 18,
+                                  "fill": "#4A4663",
+                                  "cornerRadius": 999
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
                           "id": "sKIIR",
                           "name": "代理按钮",
                           "width": "fill_container",
@@ -19483,42 +19543,6 @@
                           "gap": 10,
                           "alignItems": "center",
                           "children": [
-                            {
-                              "type": "frame",
-                              "id": "kieqt",
-                              "name": "按钮 · 启动代理",
-                              "height": 40,
-                              "fill": "#35E0D0",
-                              "cornerRadius": 999,
-                              "gap": 6,
-                              "padding": [
-                                0,
-                                14
-                              ],
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "lHRuf",
-                                  "name": "图标",
-                                  "width": 16,
-                                  "height": 16,
-                                  "library": "Material Symbols Rounded",
-                                  "icon": "play_arrow",
-                                  "fill": "#05110F"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "DTWff",
-                                  "name": "文案",
-                                  "fill": "#05110F",
-                                  "fontFamily": "$m-font",
-                                  "fontSize": 12.5,
-                                  "fontWeight": "600",
-                                  "content": "启动代理"
-                                }
-                              ]
-                            },
                             {
                               "type": "frame",
                               "id": "i7psy",
@@ -19552,42 +19576,6 @@
                                   "fontSize": 12.5,
                                   "fontWeight": "600",
                                   "content": "停止代理"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "q8KnL",
-                              "name": "按钮 · 生成令牌",
-                              "height": 40,
-                              "fill": "#00000000",
-                              "cornerRadius": 999,
-                              "gap": 6,
-                              "padding": [
-                                0,
-                                14
-                              ],
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "npQ73",
-                                  "name": "图标",
-                                  "width": 16,
-                                  "height": 16,
-                                  "library": "Material Symbols Rounded",
-                                  "icon": "autorenew",
-                                  "fill": "#35E0D0"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "FUVwp",
-                                  "name": "文案",
-                                  "fill": "#35E0D0",
-                                  "fontFamily": "$m-font",
-                                  "fontSize": 12.5,
-                                  "fontWeight": "600",
-                                  "content": "生成令牌"
                                 }
                               ]
                             },

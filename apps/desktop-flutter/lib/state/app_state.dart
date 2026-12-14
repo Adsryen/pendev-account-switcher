@@ -43,6 +43,7 @@ class McpCall {
 class McpState {
   bool running = false;
   bool listenAll = true;
+  bool autoStart = false;
   bool busy = false;
   bool followDocument = true;
   String port = '17834';
@@ -81,6 +82,32 @@ class RegisterState {
   final List<String> domains = <String>['example.invalid', 'mail.example.invalid', 'temp.example.invalid'];
 }
 
+/// 版本更新的界面状态。
+class UpdateState {
+  String current = '';
+  String kind = 'portable';
+  String? latest;
+  bool hasUpdate = false;
+  String? portableUrl;
+  String? installerUrl;
+  String? releaseUrl;
+
+  /// idle / checking / downloading / installing / failed
+  String stage = 'idle';
+  String message = '尚未检查更新。';
+  int progress = 0;
+  String? error;
+
+  bool get busy => stage == 'downloading' || stage == 'installing';
+  bool get checking => stage == 'checking';
+
+  /// 安装版：确认后走 MSI；否则走便携替换。
+  bool get installed => kind == 'installed';
+
+  /// 安装方式：决定确认更新后走 MSI 还是解压替换。
+  String get kindLabel => kind == 'installed' ? '安装版' : '便携版';
+}
+
 /// WebDAV 同步的界面状态。
 class SyncState {
   bool enabled = true;
@@ -113,7 +140,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 离线（没连服务）时兜底显示的产品版本；连上服务后以服务回报的版本为准。
-  static const String version = 'v0.1.3';
+  static const String version = 'v0.1.4';
   static const String build = 'r24';
 
   /// 服务回报的版本，连上后填。
@@ -136,6 +163,7 @@ class AppState extends ChangeNotifier {
   final McpState mcp = McpState();
   final RegisterState register = RegisterState();
   final SyncState sync = SyncState();
+  final UpdateState update = UpdateState();
 
   final List<LogEntry> gatewayLog = <LogEntry>[
     const LogEntry('14:02:11', '网关已停止'),
@@ -216,6 +244,11 @@ class AppState extends ChangeNotifier {
   bool _disposed = false;
   String serviceNote = '演示数据';
 
+  /// 注册是服务端的后台任务，轮询必须挂在状态层：注册页被切走后
+  /// 页面自己的定时器会一起注销，账号库就再也看不到新账号了。
+  Timer? _registrationPoll;
+  bool _registrationReading = false;
+
   /// 探测握手文件并拉一次真实快照；服务没起来会尝试自己拉起。
   Future<void> connectService() async {
     if (!await service.ensureService()) {
@@ -261,6 +294,9 @@ class AppState extends ChangeNotifier {
     if (handoff != null) _applyHandoff(handoff);
     final SyncStatus? s = await service.sync();
     if (s != null) _applySync(s);
+    final UpdateStatus? u = await service.update();
+    // 下载/安装途中别被后台刷新覆盖成旧状态。
+    if (u != null && !update.busy && !update.checking) _applyUpdateStatus(u);
     final ({RegistrationConfigView config, RegistrationStatus state})? reg = await service.registration();
     if (reg != null) {
       _applyRegistrationConfig(reg.config);
@@ -286,7 +322,22 @@ class AppState extends ChangeNotifier {
     registerLog
       ..clear()
       ..addAll(status.log.map(_parseLogLine));
+    // 批次结束时服务端会回一句入库核对结果，比阶段文案更有用。
+    if (!status.running && status.result != null && status.result!.isNotEmpty) register.statusLine = status.result!;
     if (status.error != null && status.error!.isNotEmpty) register.statusLine = '失败：${status.error}';
+    _syncRegistrationPolling();
+  }
+
+  /// 只要服务端还在跑批量注册就保持轮询，停下来就注销。
+  void _syncRegistrationPolling() {
+    if (!serviceConnected || !register.running) {
+      _registrationPoll?.cancel();
+      _registrationPoll = null;
+      return;
+    }
+    _registrationPoll ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      unawaited(refreshRegistration());
+    });
   }
 
   /// 服务端日志行是 "HH:mm:ss  内容"，拆成界面的 [LogEntry]。
@@ -302,13 +353,28 @@ class AppState extends ChangeNotifier {
     return '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
   }
 
-  /// 注册进行中时由页面定时调用，拉最新阶段与日志。
+  /// 注册进行中由状态层的定时器调用，拉最新阶段与日志。
+  /// 每成功一个账号，服务端已经把它写进了账号库；这里同步把账号库重读一遍，
+  /// 否则账号库页停在注册前的快照，看起来就像「注册完成却没有入库」。
   Future<void> refreshRegistration() async {
-    if (!serviceConnected) return;
-    final ({RegistrationConfigView config, RegistrationStatus state})? r = await service.registration();
-    if (r == null) return;
-    _applyRegistrationStatus(r.state);
-    notifyListeners();
+    if (!serviceConnected || _registrationReading) return;
+    _registrationReading = true;
+    try {
+      final int savedBefore = register.completed;
+      final bool wasRunning = register.running;
+      final ({RegistrationConfigView config, RegistrationStatus state})? r = await service.registration();
+      if (r == null) return;
+      _applyRegistrationStatus(r.state);
+      final bool savedMore = register.completed > savedBefore;
+      final bool finished = wasRunning && !register.running;
+      if (savedMore || finished) {
+        await refreshFromService();
+        return;
+      }
+      notifyListeners();
+    } finally {
+      _registrationReading = false;
+    }
   }
 
   void _applyHandoff(HandoffStatus status) {
@@ -369,6 +435,7 @@ class AppState extends ChangeNotifier {
     mcp.running = status.running;
     mcp.listenAll = status.listenAll;
     mcp.port = '${status.port}';
+    mcp.autoStart = status.autoStart;
     if (status.clientAddress != null) mcp.clientAddress = status.clientAddress!;
     if (status.token != null) mcp.token = status.token!;
     if (status.targetFile != null) mcp.targetFile = status.targetFile!;
@@ -418,6 +485,7 @@ class AppState extends ChangeNotifier {
       return slot.copyWith(
         used: info.used,
         limit: info.limit,
+        resetAt: info.resetAt,
         quotaLabel: 'MCP 活跃日',
       );
     }).toList(growable: false);
@@ -482,6 +550,10 @@ class AppState extends ChangeNotifier {
   void go(AppSection next) {
     if (section == next) return;
     section = next;
+    // 切回账号库时重读一次：注册、同步、切号都可能在这之外改过账号库。
+    if (next == AppSection.accounts && serviceConnected) {
+      unawaited(refreshFromService());
+    }
     notifyListeners();
   }
 
@@ -741,6 +813,7 @@ class AppState extends ChangeNotifier {
               port: int.tryParse(mcp.port),
               clientAddress: mcp.clientAddress,
               targetFile: mcp.targetFile.isEmpty ? null : mcp.targetFile,
+              autoStart: mcp.autoStart,
             );
       mcp.busy = false;
       if (status != null) {
@@ -784,6 +857,97 @@ class AppState extends ChangeNotifier {
   void clearMcpLog() {
     mcp.calls.clear();
     notifyListeners();
+  }
+
+  /// 切换「程序运行后自动启动 MCP 代理」：本地先反映，连着服务就立刻落盘。
+  Future<void> setMcpAutoStart(bool value) async {
+    mcp.autoStart = value;
+    notifyListeners();
+    if (!serviceConnected) return;
+    final McpStatus? status = await service.saveMcpConfig(<String, Object?>{'autoStart': value});
+    if (status == null) {
+      // 落盘失败就回滚界面，别让开关和磁盘状态不一致。
+      mcp.autoStart = !value;
+      mcp.statusLine = '自启开关保存失败：本地服务无响应';
+      notifyListeners();
+      return;
+    }
+    _applyMcp(status);
+    notifyListeners();
+  }
+
+  // ── 版本更新 ────────────────────────────────────────────────────────────
+
+  /// 查一次 GitHub Releases；结果里的安装方式决定「立即更新」怎么落地。
+  Future<void> checkUpdate() async {
+    if (!serviceConnected) {
+      update
+        ..stage = 'failed'
+        ..error = '未连接本地服务，无法检查更新。'
+        ..message = '未连接本地服务，无法检查更新。';
+      notifyListeners();
+      return;
+    }
+    update
+      ..stage = 'checking'
+      ..error = null
+      ..message = '正在检查 GitHub Releases…';
+    notifyListeners();
+    final ({UpdateStatus? status, String? error}) result = await service.checkUpdate();
+    if (result.status != null) {
+      _applyUpdateStatus(result.status!);
+    } else if (result.error != null) {
+      update
+        ..stage = 'failed'
+        ..error = result.error
+        ..message = '检查失败：${result.error}';
+    }
+    notifyListeners();
+  }
+
+  /// 用户确认后开始下载并安装：服务端负责下载与覆盖，界面这里只跟进度。
+  Future<void> applyUpdate() async {
+    if (!serviceConnected || update.busy) return;
+    final ({UpdateStatus? status, String? error}) result = await service.applyUpdate();
+    if (result.status != null) {
+      _applyUpdateStatus(result.status!);
+    } else if (result.error != null) {
+      update
+        ..stage = 'failed'
+        ..error = result.error
+        ..message = '更新失败：${result.error}';
+    }
+    notifyListeners();
+  }
+
+  /// 下载/安装途中由设置页定时调用，拿最新进度。
+  Future<void> refreshUpdate() async {
+    if (!serviceConnected) return;
+    final UpdateStatus? status = await service.update();
+    if (status == null) return;
+    _applyUpdateStatus(status);
+    notifyListeners();
+  }
+
+  /// 关于页里的链接：交给系统浏览器打开（服务端只放行官方 https 页面）。
+  Future<bool> openExternal(String url) async {
+    if (!serviceConnected) return false;
+    return service.openExternal(url);
+  }
+
+  void _applyUpdateStatus(UpdateStatus status) {
+    update
+      ..current = status.current.isEmpty ? (serviceVersion ?? '') : status.current
+      ..kind = status.kind
+      ..latest = status.latest
+      ..hasUpdate = status.hasUpdate
+      ..portableUrl = status.portableUrl
+      ..installerUrl = status.installerUrl
+      ..releaseUrl = status.releaseUrl
+      ..stage = status.stage
+      ..message = status.message
+      ..progress = status.progress
+      ..error = status.error;
   }
 
   // ── 自动注册 ────────────────────────────────────────────────────────────
@@ -985,6 +1149,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _registrationPoll?.cancel();
+    _registrationPoll = null;
     service.dispose();
     themeModeListenable.dispose();
     super.dispose();

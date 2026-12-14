@@ -365,41 +365,36 @@ class _McpPageState extends State<McpPage> {
           },
         ),
         _tokenRow(mcp.token),
+        TechSwitchRow(
+          title: '程序运行后自动启动 MCP 代理',
+          subtitle: '本地服务启动后自动拉起代理，另一台设备的客户端免手动开启',
+          value: mcp.autoStart,
+          onChanged: (bool value) => state.setMcpAutoStart(value),
+        ),
         Wrap(
           spacing: 10,
           runSpacing: 8,
           children: <Widget>[
+            // 启动 / 停止按状态互斥：正在跑时只给「停止代理」，没跑时只给「启动代理」。
             TechButton(
-              label: '启动代理',
-              icon: Icons.play_arrow_rounded,
-              variant: TechButtonVariant.filled,
+              label: mcp.running ? '停止代理' : '启动代理',
+              icon: mcp.running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+              variant: mcp.running ? TechButtonVariant.text : TechButtonVariant.filled,
               height: 40,
               compact: true,
-              onPressed: () => _toggleProxy(state, start: true),
+              onPressed: () => _toggleProxy(state, start: !mcp.running),
             ),
+            // 令牌没生成时是「生成」，已有就是「轮转」，同样不同时出现两个。
             TechButton(
-              label: '停止代理',
-              icon: Icons.stop_rounded,
+              label: mcp.token.trim().isEmpty ? '生成令牌' : '轮转令牌',
+              icon: mcp.token.trim().isEmpty ? Icons.autorenew_rounded : Icons.sync_rounded,
               variant: TechButtonVariant.text,
               height: 40,
               compact: true,
-              onPressed: () => _toggleProxy(state, start: false),
-            ),
-            TechButton(
-              label: '生成令牌',
-              icon: Icons.autorenew_rounded,
-              variant: TechButtonVariant.text,
-              height: 40,
-              compact: true,
-              onPressed: () => _rotateToken(state, '已生成新的访问令牌，客户端需要重新同步。'),
-            ),
-            TechButton(
-              label: '轮转令牌',
-              icon: Icons.sync_rounded,
-              variant: TechButtonVariant.text,
-              height: 40,
-              compact: true,
-              onPressed: () => _rotateToken(state, '已轮转令牌，旧令牌立即失效。'),
+              onPressed: () => _rotateToken(
+                state,
+                mcp.token.trim().isEmpty ? '已生成新的访问令牌，客户端需要重新同步。' : '已轮转令牌，旧令牌立即失效。',
+              ),
             ),
             TechButton(
               label: '复制令牌',
@@ -407,7 +402,7 @@ class _McpPageState extends State<McpPage> {
               variant: TechButtonVariant.text,
               height: 40,
               compact: true,
-              onPressed: () => copyText(context, state.mcp.token, '令牌'),
+              onPressed: mcp.token.trim().isEmpty ? null : () => copyText(context, state.mcp.token, '令牌'),
             ),
             // http-mcp 的客户端配置：带上地址和令牌，粘贴即可用。
             TechButton(

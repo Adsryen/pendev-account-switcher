@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../models/account.dart';
@@ -28,7 +26,6 @@ class _RegistrationPageState extends State<RegistrationPage> {
   bool _obscureSite = true;
   bool _obscurePassword = true;
   bool _initialised = false;
-  Timer? _poll;
 
   @override
   void didChangeDependencies() {
@@ -55,20 +52,10 @@ class _RegistrationPageState extends State<RegistrationPage> {
     }
   }
 
-  /// 服务模式下注册是后台任务，页面每 2 秒拉一次阶段与日志。
-  /// 不能只在 running 时轮询：注册可能是别处发起的，页面得先看到 running 变真。
-  void _ensurePolling(AppState state) {
-    if (!state.serviceConnected) {
-      _poll?.cancel();
-      _poll = null;
-      return;
-    }
-    _poll ??= Timer.periodic(const Duration(seconds: 2), (_) => state.refreshRegistration());
-  }
-
+  /// 注册进程的阶段与日志由 [AppState] 自己轮询（批次跨页面仍在跑），
+  /// 页面只负责把最新状态画出来；这里不再单独起定时器。
   @override
   void dispose() {
-    _poll?.cancel();
     _api.dispose();
     _adminKey.dispose();
     _sitePassword.dispose();
@@ -82,7 +69,6 @@ class _RegistrationPageState extends State<RegistrationPage> {
   Widget build(BuildContext context) {
     final AppState state = AppScope.of(context);
     final RegisterState reg = state.register;
-    _ensurePolling(state);
     _adoptServiceValues(reg, state.serviceConnected);
     final Pal p = Pal.of(context);
 

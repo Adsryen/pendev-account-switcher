@@ -14,6 +14,8 @@ internal static class Updates
     internal static readonly Version Current = new(typeof(Updates).Assembly.GetName().Version!.ToString(3));
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(20) };
 
+    internal static string ReleasePage(Version version) => $"{Repository}/releases/tag/v{version}";
+
     internal static async Task<ReleaseInfo?> Check(CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/Adsryen/pendev-account-switcher/releases/latest");

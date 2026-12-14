@@ -25,6 +25,7 @@ class AccountSlot {
     this.quotaLabel = 'MCP 用量',
     this.used,
     this.limit,
+    this.resetAt,
     this.note = '',
     this.state = AccountState.recorded,
   });
@@ -41,6 +42,9 @@ class AccountSlot {
 
   /// 上限，默认 20。
   final int? limit;
+
+  /// 额度重置时间（接口给的是 UTC，这里转成本地时区后保存）；null 表示接口没给。
+  final DateTime? resetAt;
 
   /// 卡片脚注（上次切换时间、说明）。
   final String note;
@@ -64,6 +68,22 @@ class AccountSlot {
     return '$used / ${limit ?? 20}';
   }
 
+  /// 卡片上那一行重置提示；没有重置时间就不显示。
+  /// 临近重置时给「今天/明天」，远一点给日期加剩余天数，省得用户自己算。
+  String? get resetHint {
+    final DateTime? at = resetAt;
+    if (at == null) return null;
+    final DateTime local = at.toLocal();
+    final DateTime now = DateTime.now();
+    final int days = DateTime(local.year, local.month, local.day)
+        .difference(DateTime(now.year, now.month, now.day))
+        .inDays;
+    if (days < 0) return '已于 ${local.month} 月 ${local.day} 日重置';
+    if (days == 0) return '今天重置';
+    if (days == 1) return '明天重置';
+    return '${local.month} 月 ${local.day} 日重置 · 还剩 $days 天';
+  }
+
   /// 接近上限（>=80%）时界面要给出预警色和切换提示。
   bool get nearLimit => hasQuota && used! / (limit ?? 20) >= 0.8;
 
@@ -73,6 +93,7 @@ class AccountSlot {
     String? quotaLabel,
     int? used,
     int? limit,
+    DateTime? resetAt,
     String? note,
     AccountState? state,
   }) {
@@ -83,6 +104,7 @@ class AccountSlot {
       quotaLabel: quotaLabel ?? this.quotaLabel,
       used: used ?? this.used,
       limit: limit ?? this.limit,
+      resetAt: resetAt ?? this.resetAt,
       note: note ?? this.note,
       state: state ?? this.state,
     );

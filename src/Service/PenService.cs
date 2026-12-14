@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -71,6 +72,10 @@ internal static class PenService
         int actual = ((IPEndPoint)listener.LocalEndpoint).Port;
         WriteDiscovery(actual, secret);
         Log($"listening 127.0.0.1:{actual}");
+
+        // 界面没连上来之前也要尊重「程序运行后自动启动 MCP 代理」：
+        // 端口已就绪就后台试拉一次，失败只记日志，绝不影响主服务。
+        _ = Task.Run(AutoStartMcpIfNeeded);
 
         using var registration = token.Register(() => listener.Stop());
         while (!token.IsCancellationRequested)
@@ -160,6 +165,7 @@ internal static class PenService
                 ("POST", "/api/mcp/start") => (200, StartMcpAsync(body).GetAwaiter().GetResult()),
                 ("POST", "/api/mcp/stop") => (200, StopMcpAsync().GetAwaiter().GetResult()),
                 ("POST", "/api/mcp/token") => (200, RotateMcpToken()),
+                ("POST", "/api/mcp/config") => (200, SaveMcpConfig(body)),
                 ("GET", "/api/mcp/log") => (200, new { lines = Snapshot(mcpLog) }),
                 ("GET", "/api/handoff") => (200, HandoffView()),
                 ("POST", "/api/handoff/takeover") => (200, Takeover()),
@@ -174,6 +180,10 @@ internal static class PenService
                 ("POST", "/api/registration/start") => (200, StartRegistration(store, body)),
                 ("POST", "/api/registration/cancel") => (200, CancelRegistration(store)),
                 ("GET", "/api/registration/domains") => (200, RegistrationDomainsAsync().GetAwaiter().GetResult()),
+                ("GET", "/api/update") => (200, UpdateView()),
+                ("POST", "/api/update/check") => (200, CheckUpdate()),
+                ("POST", "/api/update/apply") => (200, ApplyUpdate()),
+                ("POST", "/api/open") => (200, OpenExternal(body)),
                 _ => (404, Error("未知接口：" + path)),
             };
         }
@@ -233,7 +243,7 @@ internal static class PenService
             }
 
             if (credential == null || string.IsNullOrWhiteSpace(credential.Token))
-                return (object)new { id = slot.Id.ToString(), state = "none", used = 0, limit = 0, detail = "无会话" };
+                return (object)new { id = slot.Id.ToString(), state = "none", used = 0, limit = 0, resetAt = (string?)null, detail = "无会话" };
 
             try
             {
@@ -245,18 +255,23 @@ internal static class PenService
                     state = display.State.ToString().ToLowerInvariant(),
                     used = display.Used,
                     limit = display.Limit ?? 0,
+                    resetAt = ResetAt(display.ResetAt),
                     detail = display.Detail,
                 };
             }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidOperationException)
             {
-                return (object)new { id = slot.Id.ToString(), state = "failed", used = 0, limit = 0, detail = e.Message };
+                return (object)new { id = slot.Id.ToString(), state = "failed", used = 0, limit = 0, resetAt = (string?)null, detail = e.Message };
             }
         });
 
         object[] items = await Task.WhenAll(tasks);
         return new { items };
     }
+
+    /// <summary>重置时间统一成 UTC ISO 串（Z 结尾），前端按本地时区显示。</summary>
+    private static string? ResetAt(DateTimeOffset? value) =>
+        value?.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
     private static (int, object) Switch(ProfileStore store, string body)
     {
@@ -311,6 +326,37 @@ internal static class PenService
     }
 
     private static object Error(string message) => new { error = message };
+
+    // ── 版本更新与打开链接 ──────────────────────────────────────────────────
+
+    private static readonly UpdateRunner updates = new();
+
+    private static object UpdateView() => updates.View();
+
+    private static object CheckUpdate() => updates.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary>界面点「立即更新」：这里只负责起流程，覆盖文件在进程退出后由脚本完成。</summary>
+    private static object ApplyUpdate() => updates.Apply();
+
+    /// <summary>关于页里的链接一律交给系统浏览器，只认官方 https 页面。</summary>
+    private static object OpenExternal(string body)
+    {
+        string raw = RequireString(body, "url").Trim();
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort)
+            throw new ArgumentException("只允许打开 https 链接。");
+        if (!uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("只允许打开官方 GitHub 页面。");
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            throw new InvalidOperationException("无法打开浏览器：" + e.Message);
+        }
+        return new { ok = true, url = uri.AbsoluteUri };
+    }
 
     // ── 模拟网关 ────────────────────────────────────────────────────────────
 
@@ -534,6 +580,7 @@ internal static class PenService
                 Port = OptionalInt(body, "port") ?? loaded.Port,
                 ClientAddress = OptionalString(body, "clientAddress") ?? loaded.ClientAddress,
                 TargetFile = OptionalString(body, "targetFile") ?? loaded.TargetFile,
+                AutoStart = OptionalBool(body, "autoStart") ?? loaded.AutoStart,
                 Token = loaded.Token ?? McpBridge.GenerateToken(),
             };
             McpProxySettings.Save(config);
@@ -638,6 +685,35 @@ internal static class PenService
         bridge?.UpdateToken(token);
         McpLog("令牌已轮转");
         return McpView();
+    }
+
+    /// <summary>只落盘配置里的可选字段（目前是自启开关），不影响正在跑的代理。</summary>
+    private static object SaveMcpConfig(string body)
+    {
+        McpProxyConfig loaded = McpProxySettings.Load();
+        McpProxyConfig merged = loaded with
+        {
+            AutoStart = OptionalBool(body, "autoStart") ?? loaded.AutoStart,
+        };
+        McpProxySettings.Save(merged);
+        return McpView();
+    }
+
+    /// <summary>服务刚起来时按 AutoStart 后台拉起代理。任何失败都只记日志，不影响主服务。</summary>
+    private static async Task AutoStartMcpIfNeeded()
+    {
+        try
+        {
+            if (bridge != null) return;
+            if (!McpProxySettings.Load().AutoStart) return;
+            if (LocalMcpConfig.Detect().Command == null) { McpLog("自动启动跳过：未检测到本机 Pen MCP 程序。"); return; }
+            await StartMcpAsync(string.Empty);
+            McpLog("已按设置自动启动 MCP 代理。");
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            McpLog("自动启动失败：" + e.Message);
+        }
     }
 
     // ── 自动注册 ────────────────────────────────────────────────────────────

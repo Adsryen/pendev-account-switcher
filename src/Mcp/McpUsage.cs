@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -7,7 +8,8 @@ namespace PenAccounts;
 
 internal enum McpUsageState { Loading, Available, Unlimited, Unavailable, Failed }
 
-internal sealed record McpUsageDisplay(McpUsageState State, int Used = 0, int? Limit = null, string? Detail = null)
+internal sealed record McpUsageDisplay(McpUsageState State, int Used = 0, int? Limit = null, string? Detail = null,
+    DateTimeOffset? ResetAt = null)
 {
     internal static readonly McpUsageDisplay Loading = new(McpUsageState.Loading);
     internal static readonly McpUsageDisplay Unavailable = new(McpUsageState.Unavailable);
@@ -45,7 +47,28 @@ internal sealed class McpUsageClient : IDisposable
         }, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) return McpUsageDisplay.Unavailable;
         if (!response.IsSuccessStatusCode) return McpUsageDisplay.Failed("HTTP " + (int)response.StatusCode);
-        return Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        McpUsageDisplay display = Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        DateTimeOffset? resetAt = await LoadResetAsync(token, organizationId, cancellationToken).ConfigureAwait(false);
+        return resetAt == null ? display : display with { ResetAt = resetAt };
+    }
+
+    /// <summary>
+    /// 额度重置时间是 /usage/summary 独有的字段，usage-status 里没有。
+    /// 这里只做补充：拿不到就把重置时间留空，不影响额度本身的显示。
+    /// </summary>
+    private async Task<DateTimeOffset?> LoadResetAsync(string token, string? organizationId, CancellationToken cancellationToken)
+    {
+        string path = organizationId == null
+            ? "usage/summary"
+            : "usage/summary?organizationId=" + Uri.EscapeDataString(organizationId);
+        try
+        {
+            using var response = await SendAsync(() => CreateRequest(HttpMethod.Get, path, token), cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            return ParseResetAt(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        }
+        catch (HttpRequestException) { return null; }
+        catch (JsonException) { return null; }
     }
 
     private async Task<string?> LoadPersonalOrganizationAsync(string token, CancellationToken cancellationToken)
@@ -118,6 +141,18 @@ internal sealed class McpUsageClient : IDisposable
 
     private static int? Integer(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number : null;
+
+    /// <summary>
+    /// /usage/summary 的 resetsAt：本期额度失效、下一期额度生效的那一刻（UTC ISO 串）。
+    /// 服务端给的是 null 时按「没有重置时间」处理。
+    /// </summary>
+    internal static DateTimeOffset? ParseResetAt(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("resetsAt", out var value) || value.ValueKind != JsonValueKind.String) return null;
+        return DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed) ? parsed : null;
+    }
 
     private static string LocalTimeZone()
     {

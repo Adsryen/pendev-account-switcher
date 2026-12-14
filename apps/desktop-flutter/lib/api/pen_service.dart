@@ -124,6 +124,43 @@ class RegistrationStatus {
   final List<String> log;
 }
 
+/// 版本更新：检查结果 + 自动更新的进度。
+class UpdateStatus {
+  const UpdateStatus({
+    required this.current,
+    required this.kind,
+    this.latest,
+    required this.hasUpdate,
+    this.portableUrl,
+    this.installerUrl,
+    this.releaseUrl,
+    required this.stage,
+    required this.message,
+    required this.progress,
+    this.error,
+  });
+
+  final String current;
+
+  /// installed / portable：决定确认更新后走 MSI 还是解压替换。
+  final String kind;
+  final String? latest;
+  final bool hasUpdate;
+  final String? portableUrl;
+  final String? installerUrl;
+  final String? releaseUrl;
+
+  /// idle / checking / downloading / installing / failed
+  final String stage;
+  final String message;
+  final int progress;
+  final String? error;
+
+  bool get installed => kind == 'installed';
+
+  bool get busy => stage == 'downloading' || stage == 'installing';
+}
+
 class ServiceHandle {
   const ServiceHandle({required this.port, required this.token});
 
@@ -135,7 +172,7 @@ class ServiceHandle {
 
 /// 单个账号的 MCP 额度。
 class UsageInfo {
-  const UsageInfo({required this.used, required this.limit, required this.state, this.detail});
+  const UsageInfo({required this.used, required this.limit, required this.state, this.detail, this.resetAt});
 
   final int used;
   final int limit;
@@ -143,6 +180,9 @@ class UsageInfo {
   /// available / exhausted / none / failed / loading
   final String state;
   final String? detail;
+
+  /// 额度重置时间；服务端拿不到就为 null。
+  final DateTime? resetAt;
 
   bool get hasQuota => limit > 0;
 }
@@ -184,6 +224,7 @@ class McpStatus {
     this.args = const <String>[],
     required this.available,
     this.message,
+    this.autoStart = false,
   });
 
   final bool running;
@@ -197,6 +238,9 @@ class McpStatus {
   final List<String> args;
   final bool available;
   final String? message;
+
+  /// 程序运行后自动启动代理（服务端 mcp-proxy.json 里的开关）。
+  final bool autoStart;
 }
 
 class PenServiceClient {
@@ -323,6 +367,7 @@ class PenServiceClient {
         limit: (raw['limit'] as num?)?.toInt() ?? 0,
         state: (raw['state'] as String?) ?? 'none',
         detail: raw['detail'] as String?,
+        resetAt: DateTime.tryParse((raw['resetAt'] as String?) ?? '')?.toLocal(),
       );
     }
     return result;
@@ -395,14 +440,19 @@ class PenServiceClient {
 
   Future<McpStatus?> mcp() async => _mcpFrom(await _get('/api/mcp'));
 
-  Future<McpStatus?> startMcp({bool? listenAll, int? port, String? clientAddress, String? targetFile}) async {
+  Future<McpStatus?> startMcp({bool? listenAll, int? port, String? clientAddress, String? targetFile, bool? autoStart}) async {
     final Map<String, Object?> body = <String, Object?>{};
     if (listenAll != null) body['listenAll'] = listenAll;
     if (port != null) body['port'] = port;
     if (clientAddress != null) body['clientAddress'] = clientAddress;
     if (targetFile != null) body['targetFile'] = targetFile;
+    if (autoStart != null) body['autoStart'] = autoStart;
     return _mcpFrom(await _post('/api/mcp/start', body, timeout: const Duration(seconds: 40)));
   }
+
+  /// 只更新代理配置（目前是自启开关），不触发启停。
+  Future<McpStatus?> saveMcpConfig(Map<String, Object?> body) async =>
+      _mcpFrom(await _post('/api/mcp/config', body));
 
   Future<McpStatus?> stopMcp() async => _mcpFrom(await _post('/api/mcp/stop', const <String, Object?>{}));
 
@@ -438,6 +488,47 @@ class PenServiceClient {
 
   Future<RegistrationStatus?> cancelRegistration() async =>
       _statusFrom(await _post('/api/registration/cancel', const <String, Object?>{}));
+
+  // ── 版本更新 ────────────────────────────────────────────────────────────
+
+  Future<UpdateStatus?> update() async => _updateFrom(await _get('/api/update'));
+
+  /// 检查更新要访问 GitHub，超时放宽；失败原因要带回界面，所以走带错误信息的 POST。
+  Future<({UpdateStatus? status, String? error})> checkUpdate() async {
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/update/check', const <String, Object?>{}, timeout: const Duration(seconds: 60));
+    if (result.data == null) return (status: null, error: result.error);
+    return (status: _updateFrom(result.data), error: result.error);
+  }
+
+  /// 确认更新：服务下载安装包并在进程退出后完成覆盖，立即回一个进度状态。
+  Future<({UpdateStatus? status, String? error})> applyUpdate() async {
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/update/apply', const <String, Object?>{});
+    if (result.data == null) return (status: null, error: result.error);
+    return (status: _updateFrom(result.data), error: result.error);
+  }
+
+  /// 关于页里的链接交给系统浏览器，协议与站点由服务端统一校验。
+  Future<bool> openExternal(String url) async =>
+      await _post('/api/open', <String, Object?>{'url': url}) != null;
+
+  static UpdateStatus? _updateFrom(Map<String, dynamic>? json) {
+    if (json == null) return null;
+    return UpdateStatus(
+      current: (json['current'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? 'portable',
+      latest: json['latest'] as String?,
+      hasUpdate: json['hasUpdate'] == true,
+      portableUrl: json['portableUrl'] as String?,
+      installerUrl: json['installerUrl'] as String?,
+      releaseUrl: json['releaseUrl'] as String?,
+      stage: (json['stage'] as String?) ?? 'idle',
+      message: (json['message'] as String?) ?? '',
+      progress: (json['progress'] as num?)?.toInt() ?? 0,
+      error: json['error'] as String?,
+    );
+  }
 
   static RegistrationStatus? _statusFrom(Map<String, dynamic>? json) =>
       json == null ? null : _registrationStateFrom(json);
@@ -548,6 +639,7 @@ class PenServiceClient {
       args: ((json['arguments'] as List<dynamic>?) ?? <dynamic>[]).whereType<String>().toList(growable: false),
       available: json['available'] == true,
       message: json['message'] as String?,
+      autoStart: json['autoStart'] == true,
     );
   }
 
@@ -566,6 +658,36 @@ class PenServiceClient {
       return decoded is Map<String, dynamic> ? decoded : null;
     } on Object {
       return null;
+    }
+  }
+
+  /// 与 [_post] 一样，但把 409 里的错误文本带回来：更新失败的原因要让用户看到。
+  Future<({Map<String, dynamic>? data, String? error})> _postDetailed(String path, Map<String, Object?> payload,
+      {Duration? timeout}) async {
+    final ServiceHandle? handle = _handle;
+    if (handle == null) return (data: null, error: '未连接本地服务');
+    final Duration limit = timeout ?? this.timeout;
+    try {
+      final HttpClientRequest request =
+          await _http.postUrl(Uri.parse('${handle.baseUrl}$path')).timeout(limit);
+      request.headers.set('X-Pen-Token', handle.token);
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode(payload));
+      final HttpClientResponse response = await request.close().timeout(limit);
+      final String body = await response.transform(utf8.decoder).join().timeout(limit);
+      Object? decoded;
+      try {
+        decoded = jsonDecode(body);
+      } on FormatException {
+        decoded = null;
+      }
+      final Map<String, dynamic>? json = decoded is Map<String, dynamic> ? decoded : null;
+      if (response.statusCode != 200) {
+        return (data: null, error: (json?['error'] as String?) ?? '服务返回 HTTP ${response.statusCode}');
+      }
+      return (data: json, error: null);
+    } on Object catch (e) {
+      return (data: null, error: '请求本地服务失败：$e');
     }
   }
 

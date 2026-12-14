@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/account.dart';
@@ -19,9 +21,9 @@ class _SettingsPageState extends State<SettingsPage> {
   static const List<String> _tabs = <String>['外观', '同步', '版本与关于'];
 
   int _tab = 1;
-  bool _checked = false;
   bool _obscurePassword = true;
   bool _obscurePassphrase = true;
+  Timer? _updatePoll;
 
   final TextEditingController _server = TextEditingController();
   final TextEditingController _user = TextEditingController();
@@ -47,6 +49,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _updatePoll?.cancel();
     _server.dispose();
     _user.dispose();
     _password.dispose();
@@ -405,6 +408,13 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _aboutTab(AppState state) {
     final Pal p = Pal.of(context);
+    final UpdateState upd = state.update;
+    _ensureUpdatePolling(state);
+    final String hint = upd.busy
+        ? upd.message
+        : upd.hasUpdate
+            ? '发现新版本 v${upd.latest}，当前 v${state.displayVersion}。'
+            : upd.message;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -412,34 +422,95 @@ class _SettingsPageState extends State<SettingsPage> {
           title: '版本更新',
           tag: state.displayVersion,
           children: <Widget>[
-            Text(
-              _checked ? '当前已是最新版本。' : '通过 GitHub Releases 检查稳定版本。',
-              style: T.small(p.textSub),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                TechChip(label: upd.kindLabel, tone: TechChipTone.outline, mono: true),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    hint,
+                    style: T.small(upd.error != null ? p.error : p.textSub),
+                  ),
+                ),
+              ],
             ),
+            if (upd.busy) ...<Widget>[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: Container(
+                  height: 8,
+                  color: p.input,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(
+                      widthFactor: (upd.progress / 100).clamp(0.0, 1.0),
+                      child: Container(color: p.primary),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text('下载进度 ${upd.progress}%', style: T.monoText(p.textFaint, size: 9.5)),
+            ],
+            const SizedBox(height: 12),
             Wrap(
               spacing: 10,
               runSpacing: 8,
               children: <Widget>[
                 TechButton(
-                  label: '检查更新',
+                  label: upd.checking ? '检查中…' : '检查更新',
                   icon: Icons.refresh_rounded,
                   variant: TechButtonVariant.filled,
-                  onPressed: () => setState(() => _checked = true),
+                  onPressed: upd.checking || upd.busy ? null : () => state.checkUpdate(),
                 ),
-                TechButton(
-                  label: '下载便携 ZIP',
-                  icon: Icons.download_rounded,
-                  variant: TechButtonVariant.tonal,
-                  onPressed: () => copyText(context, 'PenAccountSwitcher-0.0.6-r12-win-x64-portable.zip', '文件名'),
-                ),
-                TechButton(
-                  label: '下载安装 MSI',
-                  icon: Icons.download_rounded,
-                  variant: TechButtonVariant.tonal,
-                  onPressed: () => copyText(context, 'PenAccountSwitcher-0.0.6-r12-win-x64-setup.msi', '文件名'),
-                ),
+                if (upd.hasUpdate)
+                  TechButton(
+                    label: '立即更新到 v${upd.latest ?? ''}',
+                    icon: Icons.system_update_alt_rounded,
+                    variant: TechButtonVariant.filled,
+                    onPressed: upd.busy ? null : () => _confirmUpdate(state),
+                  ),
+                if (upd.releaseUrl != null)
+                  TechButton(
+                    label: '打开发行记录',
+                    icon: Icons.open_in_new_rounded,
+                    variant: TechButtonVariant.text,
+                    onPressed: () => state.openExternal(upd.releaseUrl!),
+                  ),
               ],
             ),
+            const SizedBox(height: 8),
+            Text(
+              upd.installed
+                  ? '安装版：确认后下载 MSI，交给 Windows Installer 覆盖安装，装完自动重启。'
+                  : '便携版：确认后下载 ZIP，程序退出后替换本目录文件并重新启动；账号库在 ~/.pencil，不受影响。',
+              style: T.small(p.textFaint),
+            ),
+            if (upd.portableUrl != null || upd.installerUrl != null) ...<Widget>[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: <Widget>[
+                  if (upd.portableUrl != null)
+                    TechButton(
+                      label: '下载便携 ZIP',
+                      icon: Icons.download_rounded,
+                      variant: TechButtonVariant.tonal,
+                      onPressed: () => state.openExternal(upd.portableUrl!),
+                    ),
+                  if (upd.installerUrl != null)
+                    TechButton(
+                      label: '下载安装 MSI',
+                      icon: Icons.download_rounded,
+                      variant: TechButtonVariant.tonal,
+                      onPressed: () => state.openExternal(upd.installerUrl!),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 14),
@@ -451,12 +522,21 @@ class _SettingsPageState extends State<SettingsPage> {
               spacing: 20,
               runSpacing: 8,
               children: <Widget>[
-                for (final String link in <String>['作者 · Adsryen', '开源仓库 ↗', '发行记录 ↗'])
+                for (final MapEntry<String, String> link in const <String, String>{
+                  '作者 · Adsryen': 'https://github.com/Adsryen',
+                  '开源仓库 ↗': 'https://github.com/Adsryen/pendev-account-switcher',
+                  '发行记录 ↗': 'https://github.com/Adsryen/pendev-account-switcher/releases',
+                }.entries)
                   MouseRegion(
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
-                      onTap: () => copyText(context, 'https://github.com/Adsryen/pendev-account-switcher', '仓库地址'),
-                      child: Text(link, style: T.bodyStrong(p.primary)),
+                      onTap: () async {
+                        // 有服务就用系统浏览器打开；服务没连上时退回复制，别让点击没反应。
+                        if (await state.openExternal(link.value)) return;
+                        if (!mounted) return;
+                        copyText(context, link.value, '链接');
+                      },
+                      child: Text(link.key, style: T.bodyStrong(p.primary)),
                     ),
                   ),
               ],
@@ -469,6 +549,38 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ],
     );
+  }
+
+  /// 下载/安装途中每秒跟一次进度；停下来就把定时器注销。
+  void _ensureUpdatePolling(AppState state) {
+    if (!state.update.busy) {
+      _updatePoll?.cancel();
+      _updatePoll = null;
+      return;
+    }
+    _updatePoll ??= Timer.periodic(const Duration(seconds: 1), (_) => state.refreshUpdate());
+  }
+
+  /// 更新要退出程序，先说清楚会发生什么，再让用户点头。
+  Future<void> _confirmUpdate(AppState state) async {
+    final UpdateState upd = state.update;
+    final bool installed = upd.installed;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text('更新到 v${upd.latest ?? ''}'),
+        content: Text(installed
+            ? '将下载安装包并交给 Windows Installer 覆盖安装，过程中可能出现系统权限提示；安装完成后程序会自动重启。'
+            : '将下载便携包，程序退出后替换本目录里的文件并重新启动。账号库与设置在 ~/.pencil 下，不受影响。'),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('下载并更新')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await state.applyUpdate();
+    if (mounted) _ensureUpdatePolling(state);
   }
 }
 

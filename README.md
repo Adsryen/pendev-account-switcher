@@ -65,7 +65,7 @@
        "headers": { "Authorization": "Bearer <令牌>" } } } }
    ```
 
-两张卡都有「复制配置」。代理支持 `127.0.0.1` / `0.0.0.0` 两种监听、令牌生成与轮转、调用日志（最近 400 条）。「目标文件策略」可以跟随 Pen 当前文档，或把 `execute`/`save` 之类调用锁定到某个 `.pen`。
+两张卡都有「复制配置」。启停是一个按状态互斥的按钮（没跑显示「启动代理」，跑着显示「停止代理」），令牌同理是「生成 / 轮转」二选一；另有「程序运行后自动启动 MCP 代理」开关，写进 `mcp-proxy.json`，服务一起来就后台拉起。代理支持 `127.0.0.1` / `0.0.0.0` 两种监听、调用日志（最近 400 条）。「目标文件策略」可以跟随 Pen 当前文档，或把 `execute`/`save` 之类调用锁定到某个 `.pen`。
 
 ## 自动注册
 
@@ -86,7 +86,9 @@
 
 - **外观**（默认）：跟随系统 / 浅色 / 深色，选择写在 `%LOCALAPPDATA%\PenAccountSwitcher\ui-settings.json`，下次启动沿用
 - **同步**：WebDAV 配置、连接测试、执行同步；口令留在本机，用于加密上传内容
-- **版本与关于**：构建号、检查更新、下载 ZIP/MSI 的入口
+- **版本与关于**：构建号、检查更新、一键自动更新；关于页的链接交给系统浏览器打开
+  - 检查更新走 GitHub Releases，拿最新稳定版与本次发布的 ZIP/MSI 附件
+  - 确认更新后按安装方式走：安装版下载 MSI 交给 Windows Installer 覆盖安装，便携版下载 ZIP 并在程序退出后替换同目录文件；两种方式装完都会自动重启
 
 ## 数据位置
 
@@ -114,6 +116,8 @@
 | GET/POST | `/api/handoff*` | 接管 / 还原 Pen 的 provider |
 | GET/POST | `/api/sync*` | 同步配置、连接测试、执行、日志 |
 | GET/POST | `/api/registration*` | 注册配置、启动、取消、检测域名 |
+| GET/POST | `/api/update` `/api/update/check` `/api/update/apply` | 更新状态、检查 GitHub Releases、按安装方式自动更新 |
+| POST | `/api/open` | 用系统浏览器打开官方 https 链接（关于页） |
 
 ## 从源码构建
 

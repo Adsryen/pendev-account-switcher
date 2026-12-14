@@ -442,6 +442,16 @@ internal static class Fixture
             Check(available.Version > new Version(0, 2, 0) && available.Portable!.AbsolutePath.EndsWith(assets[0].name) && available.Installer!.AbsolutePath.EndsWith(assets[1].name), "release asset mapping");
             Check(Updates.Parse(published.Replace("setup.msi", "source.tar"))!.Installer == null && Updates.Parse(published.Replace("false", "true")) == null, "missing or prerelease update");
             logs.Add("PASS stable version comparison and official ZIP/MSI download selection");
+            // 更新流程本身不联网也要能验证：状态视图、发行页地址、以及「没检查就更新」的拒绝。
+            var updateRunner = new UpdateRunner();
+            string updateView = System.Text.Json.JsonSerializer.Serialize(updateRunner.View());
+            Expect<InvalidOperationException>(() => updateRunner.Apply(), "update before check");
+            Check(updateView.Contains("\"stage\":\"idle\"", StringComparison.Ordinal) &&
+                updateView.Contains("\"hasUpdate\":false", StringComparison.Ordinal) &&
+                updateView.Contains("\"kind\":\"", StringComparison.Ordinal) &&
+                Updates.ReleasePage(new Version(0, 2, 0)) == Updates.Repository + "/releases/tag/v0.2.0",
+                "update runner state view");
+            logs.Add("PASS update runner reports install kind, refuses to update before checking, and links the release page");
             Check(McpPage.ClientEndpoint("http://192.168.1.20:17834").AbsoluteUri == "http://192.168.1.20:17834/mcp" &&
                 McpPage.PreferredIPv4([IPAddress.Parse("8.8.8.8"), IPAddress.Parse("192.168.1.20")]) == "192.168.1.20" &&
                 IPAddress.TryParse(McpPage.DefaultIPv4(), out var detectedIPv4) && detectedIPv4.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork,
@@ -659,12 +669,20 @@ internal static class Fixture
             logs.Add("PASS Pen device authorization parsing, device ID and Chrome email/code scripts");
 
             int usageCalls = 0;
+            string summaryQuery = "";
             var usageHandler = new StubHandler(request =>
             {
                 usageCalls++;
                 if (usageCalls == 1) throw new HttpRequestException(HttpRequestError.SecureConnectionError, "fixture TLS EOF", null, null);
                 if (request.RequestUri!.AbsolutePath == "/user/workspaces")
                     return Json(HttpStatusCode.OK, "{\"organizations\":[{\"id\":\"org-fixture\",\"isPersonal\":true}]}");
+                if (request.RequestUri!.AbsolutePath == "/usage/summary")
+                {
+                    summaryQuery = request.RequestUri.Query;
+                    return Json(HttpStatusCode.OK, "{\"billingEnabled\":true,\"periodStart\":\"2026-12-01T00:00:00.000Z\"," +
+                        "\"periodEnd\":\"2026-12-31T00:00:00.000Z\",\"resetsAt\":\"2027-01-01T00:00:00.000Z\"," +
+                        "\"features\":[{\"key\":\"mcp_usage_days\",\"used\":3,\"limit\":5,\"remaining\":2,\"binary\":false}]}");
+                }
                 return Json(HttpStatusCode.OK, "{\"allowed\":true,\"isMetered\":true,\"limit\":5,\"remaining\":2}");
             });
             using (var usageHttp = new HttpClient(usageHandler))
@@ -672,11 +690,15 @@ internal static class Fixture
             {
                 var usageResult = usageClient.LoadAsync("fixture-session-token", CancellationToken.None).GetAwaiter().GetResult();
                 var unlimited = McpUsageClient.Parse("{\"isMetered\":false,\"used\":8}");
-                Check(usageCalls == 3 && McpUsageClient.IsTransient(new HttpRequestException(HttpRequestError.SecureConnectionError, "tls", null, null)) &&
+                // 重置时间只能从 /usage/summary 拿，顺带确认请求带上个人组织。
+                Check(usageCalls == 4 && summaryQuery.Contains("organizationId=org-fixture", StringComparison.Ordinal) &&
+                    McpUsageClient.IsTransient(new HttpRequestException(HttpRequestError.SecureConnectionError, "tls", null, null)) &&
                     usageResult is { State: McpUsageState.Available, Used: 3, Limit: 5 } &&
+                    usageResult.ResetAt == new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero) &&
+                    McpUsageClient.ParseResetAt("{\"resetsAt\":null}") == null &&
                     unlimited is { State: McpUsageState.Unlimited, Used: 8 }, "MCP usage parsing");
             }
-            logs.Add("PASS MCP active-day usage request, TLS retry, remaining fallback and unlimited parsing");
+            logs.Add("PASS MCP active-day usage request, TLS retry, remaining fallback, reset date and unlimited parsing");
 
             var importedRoot = temp.CreateSubdirectory("imported").FullName;
             File.WriteAllText(Path.Combine(importedRoot, Modern), A);
@@ -691,7 +713,9 @@ internal static class Fixture
             File.WriteAllText(Path.Combine(runningRoot, Modern), A);
             var runningStore = new ProfileStore(runningRoot, () => true);
             var queued = runningStore.ImportSession("queued@example.invalid", "fixture-queued-token", "QueuedPass2468");
+            // 注册归档后必须能在账号库里查到这条记录，光看返回值的快照不够。
             Check(File.ReadAllText(Path.Combine(runningRoot, Modern)) == A && runningStore.Read().Active == Guid.Empty && queued.Snapshot != null &&
+                runningStore.Read().Slots.Any(slot => slot.Email == "queued@example.invalid") &&
                 ProfileStore.ReadLoginPassword(queued) == "QueuedPass2468", "running import preserves live session");
             logs.Add("PASS imported sessions keep plaintext passwords and preserve a running Pen session");
 
