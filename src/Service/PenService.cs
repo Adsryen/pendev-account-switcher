@@ -149,11 +149,13 @@ internal static class PenService
                 ("GET", "/api/health") => (200, new { ok = true, version = BuildInfo.Version, pid = Environment.ProcessId }),
                 ("GET", "/api/accounts") => (200, Snapshot(store)),
                 ("GET", "/api/usage") => (200, UsageAsync(store).GetAwaiter().GetResult()),
+                ("POST", "/api/usage/account") => (200, UsageAsync(store, RequireId(body)).GetAwaiter().GetResult()),
                 ("POST", "/api/accounts/switch") => Switch(store, body),
                 ("POST", "/api/accounts/record") => Record(store),
                 ("POST", "/api/accounts/rename") => Rename(store, body),
                 ("POST", "/api/accounts/delete") => Delete(store, body),
                 ("GET", "/api/settings") => (200, SettingsView()),
+                ("POST", "/api/settings") => (200, SaveSettings(body)),
                 ("GET", "/api/gateway") => (200, GatewayView()),
                 ("POST", "/api/gateway/start") => (200, StartGatewayAsync(body).GetAwaiter().GetResult()),
                 ("POST", "/api/gateway/stop") => (200, StopGatewayAsync().GetAwaiter().GetResult()),
@@ -224,13 +226,14 @@ internal static class PenService
     /// 逐账号读取 MCP 额度。每个账号用自己保存的会话令牌请求 pen.dev；
     /// 无会话、令牌失效、网络失败都单独降级，不影响其它账号。
     /// </summary>
-    private static async Task<object> UsageAsync(ProfileStore store)
+    private static async Task<object> UsageAsync(ProfileStore store, Guid? only = null)
     {
         Catalog state = store.Read();
+        if (only != null && state.Slots.All(slot => slot.Id != only.Value)) throw new ArgumentException("账号不存在。");
         using var client = new McpUsageClient();
 
         // 逐账号并发请求：单账号超时 8 秒，整体不会因为某个账号卡住而拖慢全部。
-        var tasks = state.Slots.Select(async slot =>
+        var tasks = state.Slots.Where(slot => only == null || slot.Id == only.Value).Select(async slot =>
         {
             PenSessionCredential? credential = null;
             try
@@ -247,7 +250,7 @@ internal static class PenService
 
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 McpUsageDisplay display = await client.LoadAsync(credential.Token, timeout.Token);
                 return (object)new
                 {
@@ -276,7 +279,12 @@ internal static class PenService
     private static (int, object) Switch(ProfileStore store, string body)
     {
         Guid id = RequireId(body);
+        bool wasRunning = PenClient.IsRunning();
+        if (wasRunning && !PenClient.CloseGracefully().GetAwaiter().GetResult())
+            throw new IOException("Pen 仍在运行。请保存文档并从 Pen 菜单完全退出后重试。");
         store.Switch(id);
+        if (wasRunning && !PenClient.TryLaunch(out string? launchError))
+            Log("账号已切换，但重新启动 Pen 失败：" + launchError);
         return (200, Snapshot(store));
     }
 
@@ -308,6 +316,13 @@ internal static class PenService
         mcpListenAll = McpProxySettings.Load().ListenAddress == "0.0.0.0",
         gatewayPort = GatewaySettings.Load().Port,
     };
+
+    private static object SaveSettings(string body)
+    {
+        if (OptionalBool(body, "autoSwitch") is bool autoSwitch)
+            AccountPoolSettings.Save(new(autoSwitch));
+        return SettingsView();
+    }
 
     // ── 报文工具 ────────────────────────────────────────────────────────────
 

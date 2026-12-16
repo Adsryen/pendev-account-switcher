@@ -53,6 +53,15 @@ class AccountSlot {
 
   bool get hasQuota => used != null && (limit ?? 0) > 0;
 
+  /// 额度有上限且已用天数到了上限；无限量或数据缺失不算用满。
+  bool get isExhausted => hasQuota && used! >= (limit ?? 0);
+
+  /// 还有剩余额度（已用天数小于上限）。
+  bool get hasRemainingQuota => hasQuota && used! < (limit ?? 0);
+
+  /// 剩余天数，用于自动切换时的候选排序。
+  int get remainingQuota => hasRemainingQuota ? (limit ?? 0) - used! : 0;
+
   bool get hasSession => email != null && email!.contains('@');
 
   /// 首字：中文取第一个字，英文名取首字母。

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pen_accounts/main.dart';
+import 'package:pen_accounts/models/account.dart';
 import 'package:pen_accounts/state/app_state.dart';
 import 'package:pen_accounts/widgets/pen_mark.dart';
 
@@ -48,5 +49,68 @@ void main() {
     expect(await state.deleteAccount('work'), isFalse);
     expect(await state.deleteAccount('backup'), isTrue);
     expect(state.accounts.any((dynamic a) => a.id == 'backup'), isFalse);
+  });
+
+  test('自动切换优先还有额度且最快重置的账号', () {
+    final AppState state = AppState();
+    addTearDown(state.dispose);
+    final DateTime soon = DateTime(2026, 12, 20);
+    final DateTime later = DateTime(2027, 1, 1);
+    const AccountSlot active = AccountSlot(
+      id: 'active',
+      name: 'active@example.invalid',
+      email: 'active@example.invalid',
+      used: 5,
+      limit: 5,
+      state: AccountState.active,
+    );
+    final AccountSlot exhausted = AccountSlot(
+      id: 'full',
+      name: 'full@example.invalid',
+      email: 'full@example.invalid',
+      used: 5,
+      limit: 5,
+      resetAt: DateTime(2026, 12, 1),
+    );
+    final AccountSlot noSession = AccountSlot(
+      id: 'nosession',
+      name: 'nosession',
+      used: 0,
+      limit: 5,
+      resetAt: DateTime(2026, 12, 2),
+    );
+    final AccountSlot soonTarget = AccountSlot(
+      id: 'soon',
+      name: 'soon@example.invalid',
+      email: 'soon@example.invalid',
+      used: 4,
+      limit: 5,
+      resetAt: soon,
+    );
+    final AccountSlot laterTarget = AccountSlot(
+      id: 'later',
+      name: 'later@example.invalid',
+      email: 'later@example.invalid',
+      used: 0,
+      limit: 5,
+      resetAt: later,
+    );
+    state.accounts = <AccountSlot>[active, exhausted, noSession, soonTarget, laterTarget];
+    expect(active.isExhausted, isTrue);
+    expect(soonTarget.hasRemainingQuota, isTrue);
+    expect(state.pickAutoSwitchTarget(active)?.id, 'soon');
+    // 还有剩余额度（包括剩余 50% 以上）不触发自动切换。
+    for (final int used in <int>[0, 2, 4]) {
+      final AccountSlot partiallyUsed = AccountSlot(
+        id: 'partial-$used',
+        name: 'partial-$used@example.invalid',
+        email: 'partial-$used@example.invalid',
+        used: used,
+        limit: 5,
+      );
+      expect(partiallyUsed.isExhausted, isFalse);
+      expect(state.shouldAutoSwitch(partiallyUsed), isFalse);
+    }
+    expect(state.shouldAutoSwitch(active), isTrue);
   });
 }

@@ -355,6 +355,20 @@ class PenServiceClient {
   /// 额度是多次外部请求，超时给得比普通接口宽。
   Future<Map<String, UsageInfo>?> usage() async {
     final Map<String, dynamic>? json = await _get('/api/usage', timeout: const Duration(seconds: 30));
+    return _usageFrom(json);
+  }
+
+  /// 只刷新当前账号的额度：定时刷新只打这一个，不牵连其它账号。
+  Future<Map<String, UsageInfo>?> accountUsage(String id) async {
+    final ({Map<String, dynamic>? data, String? error}) result = await _postDetailed(
+      '/api/usage/account',
+      <String, Object?>{'id': id},
+      timeout: const Duration(seconds: 30),
+    );
+    return _usageFrom(result.data);
+  }
+
+  static Map<String, UsageInfo>? _usageFrom(Map<String, dynamic>? json) {
     if (json == null) return null;
     final List<dynamic> items = (json['items'] as List<dynamic>?) ?? <dynamic>[];
     final Map<String, UsageInfo> result = <String, UsageInfo>{};
@@ -375,7 +389,20 @@ class PenServiceClient {
 
   Future<bool> recordCurrent() async => await _post('/api/accounts/record', <String, Object?>{}) != null;
 
-  Future<bool> switchTo(String id) async => await _post('/api/accounts/switch', <String, Object?>{'id': id}) != null;
+  /// 切换账号。失败时把服务端给出的原因（比如 Pen 没退出、配置冲突）带回来，
+  /// 不能把 409 当成成功，否则界面显示切了、账号库其实没动。
+  Future<({bool ok, String? error})> switchTo(String id) async {
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/accounts/switch', <String, Object?>{'id': id}, timeout: const Duration(seconds: 40));
+    return (ok: result.data != null, error: result.error);
+  }
+
+  /// 保存「额度用满自动切换」开关。
+  Future<({bool ok, String? error})> saveAutoSwitch(bool value) async {
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/settings', <String, Object?>{'autoSwitch': value});
+    return (ok: result.data != null, error: result.error);
+  }
 
   Future<bool> rename(String id, String name) async =>
       await _post('/api/accounts/rename', <String, Object?>{'id': id, 'name': name}) != null;
@@ -672,7 +699,11 @@ class PenServiceClient {
           await _http.postUrl(Uri.parse('${handle.baseUrl}$path')).timeout(limit);
       request.headers.set('X-Pen-Token', handle.token);
       request.headers.contentType = ContentType.json;
-      request.write(jsonEncode(payload));
+      // 必须显式给 Content-Length：Dart 的 write 默认走 chunked，
+      // 本地服务只按 Content-Length 读 body，不然 POST 请求体会被当成空。
+      final List<int> bytes = utf8.encode(jsonEncode(payload));
+      request.contentLength = bytes.length;
+      request.add(bytes);
       final HttpClientResponse response = await request.close().timeout(limit);
       final String body = await response.transform(utf8.decoder).join().timeout(limit);
       Object? decoded;
@@ -701,7 +732,11 @@ class PenServiceClient {
           await _http.postUrl(Uri.parse('${handle.baseUrl}$path')).timeout(limit);
       request.headers.set('X-Pen-Token', handle.token);
       request.headers.contentType = ContentType.json;
-      request.write(jsonEncode(payload));
+      // 必须显式给 Content-Length：Dart 的 write 默认走 chunked，
+      // 本地服务只按 Content-Length 读 body，不然 POST 请求体会被当成空。
+      final List<int> bytes = utf8.encode(jsonEncode(payload));
+      request.contentLength = bytes.length;
+      request.add(bytes);
       final HttpClientResponse response = await request.close().timeout(limit);
       final String body = await response.transform(utf8.decoder).join().timeout(limit);
       if (response.statusCode != 200) return null;

@@ -95,6 +95,42 @@ internal static class PenClient
             path = picker.FileName;
         }
         if (!Path.GetFileName(path).Equals("Pen.exe", StringComparison.OrdinalIgnoreCase)) throw new IOException("请选择 Pen.exe。");
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! })?.Dispose();
+        StartPen(path);
+    }
+
+    /// <summary>
+    /// 拉起 Pen。必须去掉 ELECTRON_RUN_AS_NODE：如果本程序是从 VS Code / DeepSeek Harness
+    /// 这类 Electron 终端启动的，子进程会继承它，Pen 会以纯 Node 模式跑一行就退出。
+    /// </summary>
+    private static void StartPen(string path)
+    {
+        var info = new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! };
+        info.Environment.Remove("ELECTRON_RUN_AS_NODE");
+        Process.Start(info)?.Dispose();
+    }
+
+    /// <summary>
+    /// 服务端自动切换后重新拉起 Pen：只认标准安装位置，找不到文件就返回原因，
+    /// 不能在后台服务里弹文件选择框。
+    /// </summary>
+    public static bool TryLaunch(out string? error)
+    {
+        error = null;
+        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Pen", "Pen.exe");
+        if (!File.Exists(path))
+        {
+            error = "找不到 Pen.exe，请手动打开 Pen。";
+            return false;
+        }
+        try
+        {
+            StartPen(path);
+            return true;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+        {
+            error = e.Message;
+            return false;
+        }
     }
 }

@@ -140,7 +140,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 离线（没连服务）时兜底显示的产品版本；连上服务后以服务回报的版本为准。
-  static const String version = 'v0.1.4';
+  static const String version = 'v0.1.5';
   static const String build = 'r24';
 
   /// 服务回报的版本，连上后填。
@@ -249,6 +249,18 @@ class AppState extends ChangeNotifier {
   Timer? _registrationPoll;
   bool _registrationReading = false;
 
+  /// 当前账号额度的定时刷新：只刷 active 一个，不连带其它账号。
+  Timer? _usagePoll;
+  bool _usageRefreshing = false;
+  bool _usageAllLoaded = false;
+  bool _switching = false;
+  String? _autoSwitchAttemptedFor;
+
+  /// 最近一次额度刷新的时间与状态提示。
+  DateTime? lastUsageRefresh;
+  String? switchError;
+  String autoSwitchNote = '';
+
   /// 探测握手文件并拉一次真实快照；服务没起来会尝试自己拉起。
   Future<void> connectService() async {
     if (!await service.ensureService()) {
@@ -257,6 +269,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    _usageAllLoaded = false;
     await refreshFromService();
   }
 
@@ -266,6 +279,8 @@ class AppState extends ChangeNotifier {
     if (snapshot == null) {
       serviceConnected = false;
       serviceNote = '本地服务无响应';
+      _usagePoll?.cancel();
+      _usagePoll = null;
       notifyListeners();
       return;
     }
@@ -274,12 +289,28 @@ class AppState extends ChangeNotifier {
     serviceNote = '本地服务 · v${snapshot.version}';
     penRunning = snapshot.penRunning;
     autoSwitch = snapshot.autoSwitch;
+    if (_activeId != snapshot.activeId) {
+      _autoSwitchAttemptedFor = null;
+      autoSwitchNote = '';
+    }
     _activeId = snapshot.activeId;
     _previousId = snapshot.previousId;
-    accounts = snapshot.accounts.map(_toSlot).toList(growable: false);
+    // 重读账号库会重建槽位，先把上一次的额度缓存带上，避免卡片瞬间变回「—」。
+    final Map<String, AccountSlot> cached = <String, AccountSlot>{
+      for (final AccountSlot slot in accounts) slot.id: slot,
+    };
+    accounts = snapshot.accounts
+        .map((ServiceAccount account) => _toSlot(account, cached[account.id]))
+        .toList(growable: false);
     notifyListeners();
-    // 额度要逐账号请求，比较慢，先出列表再回填数字。
-    unawaited(_applyUsage());
+    _ensureUsagePolling();
+    // 首次连上把全部账号刷一遍；之后只定时刷当前账号，不反复打全部。
+    if (!_usageAllLoaded) {
+      _usageAllLoaded = true;
+      unawaited(_applyUsage());
+    } else {
+      unawaited(refreshCurrentUsage());
+    }
     unawaited(_hydrateRuntime());
     unawaited(_pushTray());
   }
@@ -475,10 +506,38 @@ class AppState extends ChangeNotifier {
     await switchTo(id);
   }
 
-  /// 拉一次额度并合并到当前账号列表。
+  /// 拉一次额度并合并到当前账号列表（仅首次连接时用，平时只刷当前账号）。
   Future<void> _applyUsage() async {
     final Map<String, UsageInfo>? usage = await service.usage();
     if (usage == null) return;
+    _mergeUsageMap(usage);
+    lastUsageRefresh = DateTime.now();
+    notifyListeners();
+    // 额度回来后托盘提示才有「剩余 N 天」，这里补推一次。
+    unawaited(_pushTray());
+    await _evaluateAutoSwitch();
+  }
+
+  /// 定时刷新当前账号的额度：只查 active 这一个账号。
+  Future<void> refreshCurrentUsage() async {
+    if (!serviceConnected || _usageRefreshing) return;
+    final String? id = _activeId;
+    if (id == null || id.isEmpty) return;
+    _usageRefreshing = true;
+    try {
+      final Map<String, UsageInfo>? usage = await service.accountUsage(id);
+      if (usage == null) return;
+      _mergeUsageMap(usage);
+      lastUsageRefresh = DateTime.now();
+      notifyListeners();
+      unawaited(_pushTray());
+      await _evaluateAutoSwitch();
+    } finally {
+      _usageRefreshing = false;
+    }
+  }
+
+  void _mergeUsageMap(Map<String, UsageInfo> usage) {
     accounts = accounts.map((AccountSlot slot) {
       final UsageInfo? info = usage[slot.id];
       if (info == null || !info.hasQuota) return slot;
@@ -489,12 +548,21 @@ class AppState extends ChangeNotifier {
         quotaLabel: 'MCP 活跃日',
       );
     }).toList(growable: false);
-    notifyListeners();
-    // 额度回来后托盘提示才有「剩余 N 天」，这里补推一次。
-    unawaited(_pushTray());
   }
 
-  static AccountSlot _toSlot(ServiceAccount account) {
+  /// 定时器挂在状态层，切页面、收进托盘都继续刷；断开服务就注销。
+  void _ensureUsagePolling() {
+    if (!serviceConnected) {
+      _usagePoll?.cancel();
+      _usagePoll = null;
+      return;
+    }
+    _usagePoll ??= Timer.periodic(const Duration(seconds: 60), (_) {
+      unawaited(refreshCurrentUsage());
+    });
+  }
+
+  static AccountSlot _toSlot(ServiceAccount account, [AccountSlot? previous]) {
     final AccountState state = switch (account.state) {
       'active' => AccountState.active,
       'previous' => AccountState.previous,
@@ -505,7 +573,10 @@ class AppState extends ChangeNotifier {
       id: account.id,
       name: account.name,
       email: account.email,
-      quotaLabel: 'MCP 用量',
+      quotaLabel: previous?.quotaLabel ?? 'MCP 用量',
+      used: previous?.used,
+      limit: previous?.limit,
+      resetAt: previous?.resetAt,
       note: account.hasPassword ? '已保存登录密码' : (account.hasSession ? '已记录会话' : '尚未记录登录'),
       state: state,
     );
@@ -513,6 +584,7 @@ class AppState extends ChangeNotifier {
 
   String? get activeId => _activeId;
   String? get previousId => _previousId;
+  bool get switching => _switching;
 
   AccountSlot? get activeAccount {
     for (final AccountSlot slot in accounts) {
@@ -573,9 +645,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setAutoSwitch(bool value) {
+  Future<void> setAutoSwitch(bool value) async {
     autoSwitch = value;
+    _autoSwitchAttemptedFor = null;
+    autoSwitchNote = value ? '已开启：当前账号用满后自动切到还有额度的账号' : '';
     notifyListeners();
+    if (!serviceConnected) return;
+    final ({bool ok, String? error}) result = await service.saveAutoSwitch(value);
+    if (!result.ok) {
+      autoSwitch = !value;
+      autoSwitchNote = '自动切换开关保存失败：${result.error ?? '本地服务无响应'}';
+      notifyListeners();
+      return;
+    }
+    if (value) await _evaluateAutoSwitch();
   }
 
   // ── 账号库 ──────────────────────────────────────────────────────────────
@@ -586,15 +669,118 @@ class AppState extends ChangeNotifier {
     return '${two(n.hour)}:${two(n.minute)}:${two(n.second)}';
   }
 
-  Future<void> switchTo(String id) async {
-    if (id == _activeId) return;
-    if (serviceConnected && await service.switchTo(id)) {
-      await refreshFromService();
-      return;
+  /// 切换账号：服务模式下必须等账号库真正切完才算成功。
+  /// 失败时保留原当前账号并记录原因，不能先改本地状态假装切了。
+  Future<bool> switchTo(String id) async {
+    if (id == _activeId) return true;
+    if (_switching) return false;
+    if (serviceConnected) {
+      _switching = true;
+      switchError = null;
+      try {
+        final ({bool ok, String? error}) result = await service.switchTo(id);
+        if (!result.ok) {
+          switchError = result.error ?? '本地服务无响应';
+          notifyListeners();
+          return false;
+        }
+        await refreshFromService();
+        return true;
+      } finally {
+        _switching = false;
+      }
     }
     _previousId = _activeId;
     _activeId = id;
     _recomputeStates();
+    notifyListeners();
+    return true;
+  }
+
+  /// 候选账号排序：还有剩余额度、已用天数小于上限的优先；
+  /// 其中重置日期越近越靠前（快重置的先用，别等它重置把额度浪费掉）；
+  /// 没有重置时间的排后面，再按剩余天数多、已用天数少排序。
+  int compareSwitchCandidates(AccountSlot a, AccountSlot b) {
+    final DateTime? ra = a.resetAt;
+    final DateTime? rb = b.resetAt;
+    if (ra != null && rb != null) {
+      final int c = ra.compareTo(rb);
+      if (c != 0) return c;
+    } else if (ra != null) {
+      return -1;
+    } else if (rb != null) {
+      return 1;
+    }
+    if (a.remainingQuota != b.remainingQuota) return b.remainingQuota.compareTo(a.remainingQuota);
+    return (a.used ?? 0).compareTo(b.used ?? 0);
+  }
+
+  /// 只有当前账号彻底用满（剩余额度为 0）才允许自动切换。
+  /// 还有任何剩余额度（包括剩余 50% 以上）都不切换、也不弹确认框。
+  bool shouldAutoSwitch(AccountSlot active) => autoSwitch && active.isExhausted;
+
+  /// 当前账号用满后要切到哪个账号；没有可用账号返回 null。
+  AccountSlot? pickAutoSwitchTarget([AccountSlot? current]) {
+    final AccountSlot? active = current ?? activeAccount;
+    final List<AccountSlot> candidates = accounts
+        .where((AccountSlot a) =>
+            a.id != (active?.id ?? _activeId) &&
+            a.hasSession &&
+            a.hasQuota &&
+            a.hasRemainingQuota)
+        .toList(growable: false);
+    if (candidates.isEmpty) return null;
+    candidates.sort(compareSwitchCandidates);
+    return candidates.first;
+  }
+
+  /// 当前账号还有剩余额度的切换候选（账号库切换对话框按推荐顺序展示）。
+  List<AccountSlot> switchCandidates() {
+    final List<AccountSlot> candidates =
+        accounts.where((AccountSlot a) => a.id != _activeId).toList(growable: false);
+    candidates.sort((AccountSlot a, AccountSlot b) {
+      // 有会话且还有额度的排前面，其余保持账号库原顺序。
+      final bool aUsable = a.hasSession && a.hasRemainingQuota;
+      final bool bUsable = b.hasSession && b.hasRemainingQuota;
+      if (aUsable != bUsable) return aUsable ? -1 : 1;
+      if (aUsable && bUsable) return compareSwitchCandidates(a, b);
+      return 0;
+    });
+    return candidates;
+  }
+
+  Future<void> _evaluateAutoSwitch() async {
+    if (!autoSwitch || !serviceConnected || _switching) return;
+    final AccountSlot? active = activeAccount;
+    if (active == null) return;
+    if (!shouldAutoSwitch(active)) {
+      _autoSwitchAttemptedFor = null;
+      // 当前账号又恢复可用（或原本就还有额度）时，清掉上一轮「已切换」提示，
+      // 否则会像在催用户切账号。
+      if (autoSwitchNote.isNotEmpty) {
+        autoSwitchNote = '';
+        notifyListeners();
+      }
+      return;
+    }
+    if (_autoSwitchAttemptedFor == active.id) return;
+    if (register.running) return;
+    final AccountSlot? target = pickAutoSwitchTarget(active);
+    if (target == null) {
+      _autoSwitchAttemptedFor = active.id;
+      autoSwitchNote = '当前账号额度已用满，但没有可切换的账号。';
+      notifyListeners();
+      return;
+    }
+    _autoSwitchAttemptedFor = active.id;
+    autoSwitchNote = '当前账号额度已用满，正在自动切换到 ${target.name}…';
+    notifyListeners();
+    final bool ok = await switchTo(target.id);
+    if (ok) {
+      autoSwitchNote = '上一个账号额度已用满，已自动切换到 ${target.name}。';
+    } else {
+      autoSwitchNote = '自动切换失败：${switchError ?? '请稍后重试'}';
+    }
     notifyListeners();
   }
 
@@ -1151,6 +1337,8 @@ class AppState extends ChangeNotifier {
     _disposed = true;
     _registrationPoll?.cancel();
     _registrationPoll = null;
+    _usagePoll?.cancel();
+    _usagePoll = null;
     service.dispose();
     themeModeListenable.dispose();
     super.dispose();

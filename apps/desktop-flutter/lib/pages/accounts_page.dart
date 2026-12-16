@@ -20,14 +20,19 @@ class AccountsPage extends StatelessWidget {
       actions: <Widget>[
         _SearchBox(value: state.search, onChanged: state.setSearch),
         TechButton(
-          label: '刷新用量',
+          label: '刷新当前额度',
           icon: Icons.refresh_rounded,
           variant: TechButtonVariant.tonal,
           height: 34,
           compact: true,
-          onPressed: () {
-            if (state.serviceConnected) { state.refreshFromService(); } else { state.refreshUsage(); }
-            _toast(context, 'MCP 用量已刷新。');
+          onPressed: () async {
+            if (state.serviceConnected) {
+              await state.refreshCurrentUsage();
+              if (context.mounted) _toast(context, '当前账号额度已刷新。');
+            } else {
+              state.refreshUsage();
+              if (context.mounted) _toast(context, 'MCP 用量已刷新。');
+            }
           },
         ),
         TechButton(
@@ -374,8 +379,7 @@ class _IdentityHero extends StatelessWidget {
   }
 
   static Future<void> _openSwitcher(BuildContext context, AppState state) async {
-    final List<AccountSlot> candidates =
-        state.accounts.where((AccountSlot a) => a.id != state.activeId).toList(growable: false);
+    final List<AccountSlot> candidates = state.switchCandidates();
     if (candidates.isEmpty) return;
     final String? picked = await showDialog<String>(
       context: context,
@@ -385,7 +389,20 @@ class _IdentityHero extends StatelessWidget {
           for (final AccountSlot slot in candidates)
             SimpleDialogOption(
               onPressed: () => Navigator.of(dialogContext).pop(slot.id),
-              child: Text('${slot.name}  ${slot.email ?? ''}'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('${slot.name}  ${slot.email ?? ''}'),
+                  if (slot.hasQuota)
+                    Text(
+                      slot.isExhausted
+                          ? '${slot.used}/${slot.limit} · 已用满'
+                          : '${slot.used}/${slot.limit}${slot.resetHint == null ? '' : ' · ${slot.resetHint}'}',
+                      style: Theme.of(dialogContext).textTheme.bodySmall,
+                    ),
+                ],
+              ),
             ),
         ],
       ),
@@ -399,11 +416,14 @@ class _IdentityHero extends StatelessWidget {
       final AccountSlot chosen = target;
       if (!context.mounted) return;
       if (!await _AccountSwitch.confirm(context, state, chosen)) return;
-      await state.switchTo(picked);
+      final bool ok = await state.switchTo(picked);
       if (context.mounted) {
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
-          ..showSnackBar(SnackBar(content: Text('已切换到 ${state.activeAccount?.name ?? ''}。')));
+          ..showSnackBar(SnackBar(
+              content: Text(ok
+                  ? '已切换到 ${state.activeAccount?.name ?? ''}。'
+                  : '切换失败：${state.switchError ?? '请稍后重试'}')));
       }
     }
   }
@@ -417,16 +437,32 @@ class _AutoSwitchBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Pal p = Pal.of(context);
-    return Row(
+    final String refreshed = state.lastUsageRefresh == null
+        ? '尚未刷新'
+        : '上次刷新 ${TimeOfDay.fromDateTime(state.lastUsageRefresh!).format(context)}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        TechSwitch(value: state.autoSwitch, onChanged: state.setAutoSwitch),
-        const SizedBox(width: 10),
-        Text('MCP 用满自动切换', style: T.body(p.text)),
-        const Spacer(),
-        Text(
-          '上次刷新 ${TimeOfDay.now().format(context)}',
-          style: T.monoText(p.textFaint, size: 10),
+        Row(
+          children: <Widget>[
+            TechSwitch(
+              value: state.autoSwitch,
+              onChanged: (bool value) => state.setAutoSwitch(value),
+            ),
+            const SizedBox(width: 10),
+            Text('MCP 用满自动切换', style: T.body(p.text)),
+            const Spacer(),
+            Text(
+              '每 60 秒自动刷新当前账号 · $refreshed',
+              style: T.monoText(p.textFaint, size: 10),
+            ),
+          ],
         ),
+        if (state.autoSwitchNote.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(state.autoSwitchNote, style: T.small(p.textSub)),
+          ),
       ],
     );
   }
@@ -708,17 +744,20 @@ class _AccountCardState extends State<_AccountCard> {
                         Text('无会话', style: T.monoLabel(p.textFaint, size: 10))
                       else
                         TechChipAction(
-                          label: '切换',
-                          onTap: () async {
-                            if (!await _AccountSwitch.confirm(context, widget.state, slot)) return;
-                            await widget.state.switchTo(slot.id);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context)
-                                ..clearSnackBars()
-                                ..showSnackBar(SnackBar(
-                                    content: Text('已切换到 ${widget.state.activeAccount?.name ?? ''}。')));
-                            }
-                          },
+                          label: widget.state.switching ? '切换中…' : '切换',
+                          onTap: widget.state.switching
+                              ? null
+                              : () async {
+                                  if (!await _AccountSwitch.confirm(context, widget.state, slot)) return;
+                                  final bool ok = await widget.state.switchTo(slot.id);
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context)
+                                    ..clearSnackBars()
+                                    ..showSnackBar(SnackBar(
+                                        content: Text(ok
+                                            ? '已切换到 ${widget.state.activeAccount?.name ?? ''}。'
+                                            : '切换失败：${widget.state.switchError ?? '请稍后重试'}')));
+                                },
                         ),
                   ],
                 ),
