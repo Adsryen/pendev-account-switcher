@@ -140,7 +140,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 离线（没连服务）时兜底显示的产品版本；连上服务后以服务回报的版本为准。
-  static const String version = 'v0.1.5';
+  static const String version = 'v0.1.6';
   static const String build = 'r24';
 
   /// 服务回报的版本，连上后填。
@@ -248,6 +248,7 @@ class AppState extends ChangeNotifier {
   /// 页面自己的定时器会一起注销，账号库就再也看不到新账号了。
   Timer? _registrationPoll;
   bool _registrationReading = false;
+  bool _mcpAutoStartPolling = false;
 
   /// 当前账号额度的定时刷新：只刷 active 一个，不连带其它账号。
   Timer? _usagePoll;
@@ -321,6 +322,7 @@ class AppState extends ChangeNotifier {
     if (g != null) _applyGateway(g);
     final McpStatus? m = await service.mcp();
     if (m != null) _applyMcp(m);
+    if (m != null && m.autoStart && !m.running) unawaited(_pollMcpAutoStart());
     final HandoffStatus? handoff = await service.handoff();
     if (handoff != null) _applyHandoff(handoff);
     final SyncStatus? s = await service.sync();
@@ -334,6 +336,38 @@ class AppState extends ChangeNotifier {
       _applyRegistrationStatus(reg.state);
     }
     notifyListeners();
+  }
+
+  Future<void> _refreshMcpStatus() async {
+    final McpStatus? status = await service.mcp();
+    if (status == null) return;
+    _applyMcp(status);
+    if (status.autoStart && !status.running) unawaited(_pollMcpAutoStart());
+    notifyListeners();
+  }
+
+  /// 服务刚启动时自启代理在后台进行，界面这边多跟几秒，别把「正在启动」显示成「已停止」。
+  Future<void> _pollMcpAutoStart() async {
+    if (_mcpAutoStartPolling) return;
+    _mcpAutoStartPolling = true;
+    try
+    {
+      for (int i = 0; i < 6; i++)
+      {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        if (_disposed || !serviceConnected) return;
+        if (mcp.running || !mcp.autoStart) return;
+        final McpStatus? status = await service.mcp();
+        if (status == null) return;
+        _applyMcp(status);
+        notifyListeners();
+        if (status.running) return;
+      }
+    }
+    finally
+    {
+      _mcpAutoStartPolling = false;
+    }
   }
 
   void _applyRegistrationConfig(RegistrationConfigView config) {
@@ -626,6 +660,9 @@ class AppState extends ChangeNotifier {
     if (next == AppSection.accounts && serviceConnected) {
       unawaited(refreshFromService());
     }
+    if (next == AppSection.mcp && serviceConnected) {
+      unawaited(_refreshMcpStatus());
+    }
     notifyListeners();
   }
 
@@ -842,6 +879,59 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
+  // ── 账号凭据与导入导出 ──────────────────────────────────────────────────
+
+  Future<({AccountCredential? credential, String? error})> loadCredential(String id) async {
+    if (!serviceConnected) return (credential: null, error: '未连接本地服务');
+    return service.credential(id);
+  }
+
+  Future<({bool ok, String? error})> saveAccountPassword(String id, String? password) async {
+    if (!serviceConnected) return (ok: false, error: '未连接本地服务');
+    final ({bool ok, String? error}) result = await service.savePassword(id, password);
+    if (result.ok) await refreshFromService();
+    return result;
+  }
+
+  Future<({String? content, String? fileName, int slots, bool keysDropped, String? error})> exportAccountConfig(
+      {List<String>? ids, String? passphrase}) async {
+    if (!serviceConnected) {
+      return (content: null, fileName: null, slots: 0, keysDropped: false, error: '未连接本地服务');
+    }
+    return service.exportAccounts(ids: ids, passphrase: passphrase);
+  }
+
+  Future<({bool ok, String message})> importAccountConfig(String content, {String? passphrase}) async {
+    if (!serviceConnected) return (ok: false, message: '未连接本地服务');
+    final ({bool ok, int added, int updated, String summary, String? error}) result =
+        await service.importAccounts(content, passphrase: passphrase);
+    if (!result.ok) return (ok: false, message: result.error ?? '导入失败');
+    await refreshFromService();
+    return (ok: true, message: result.summary);
+  }
+
+  Future<({bool ok, bool canceled, String message})> exportAccountConfigFile(
+      {List<String>? ids, String? passphrase}) async {
+    if (!serviceConnected) return (ok: false, canceled: false, message: '未连接本地服务');
+    final ({bool ok, bool canceled, String? path, String? fileName, int slots, bool keysDropped, String? error}) result =
+        await service.exportAccountsToFile(ids: ids, passphrase: passphrase);
+    if (result.canceled) return (ok: false, canceled: true, message: '已取消导出。');
+    if (!result.ok) return (ok: false, canceled: false, message: result.error ?? '导出失败');
+    String message = '已导出 ${result.slots} 个账号到 ${result.fileName ?? result.path ?? '文件'}。';
+    if (result.keysDropped) message += '开发者密钥未导出，需要重新录入。';
+    return (ok: true, canceled: false, message: message);
+  }
+
+  Future<({bool ok, bool canceled, String message})> importAccountConfigFile({String? passphrase}) async {
+    if (!serviceConnected) return (ok: false, canceled: false, message: '未连接本地服务');
+    final ({bool ok, bool canceled, int added, int updated, String summary, String? error}) result =
+        await service.importAccountsFromFile(passphrase: passphrase);
+    if (result.canceled) return (ok: false, canceled: true, message: '已取消导入。');
+    if (!result.ok) return (ok: false, canceled: false, message: result.error ?? '导入失败');
+    await refreshFromService();
+    return (ok: true, canceled: false, message: result.summary);
+  }
+
   void refreshUsage() {
     // 演示：把每条额度在 ±1 内轻微抖动，模拟刷新结果。
     accounts = accounts.map((AccountSlot a) {
@@ -1046,6 +1136,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 切换「程序运行后自动启动 MCP 代理」：本地先反映，连着服务就立刻落盘。
+  /// 打开时如果代理当前没在跑，顺手按新配置拉起来，不用等下次重启程序。
   Future<void> setMcpAutoStart(bool value) async {
     mcp.autoStart = value;
     notifyListeners();
@@ -1059,6 +1150,24 @@ class AppState extends ChangeNotifier {
       return;
     }
     _applyMcp(status);
+    notifyListeners();
+    if (!value || mcp.running || mcp.busy) return;
+    mcp.busy = true;
+    mcp.statusLine = '正在按自启设置启动…';
+    notifyListeners();
+    final McpStatus? started = await service.startMcp(
+      listenAll: mcp.listenAll,
+      port: int.tryParse(mcp.port),
+      clientAddress: mcp.clientAddress,
+      targetFile: mcp.targetFile.isEmpty ? null : mcp.targetFile,
+      autoStart: true,
+    );
+    mcp.busy = false;
+    if (started != null) {
+      _applyMcp(started);
+    } else {
+      mcp.statusLine = '自启已开启，但代理启动失败，请检查端口或 Pen MCP 程序';
+    }
     notifyListeners();
   }
 

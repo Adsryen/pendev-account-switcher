@@ -154,6 +154,12 @@ internal static class PenService
                 ("POST", "/api/accounts/record") => Record(store),
                 ("POST", "/api/accounts/rename") => Rename(store, body),
                 ("POST", "/api/accounts/delete") => Delete(store, body),
+                ("POST", "/api/accounts/credential") => Credential(store, body),
+                ("POST", "/api/accounts/password") => SetPassword(store, body),
+                ("POST", "/api/accounts/export") => ExportAccounts(store, body),
+                ("POST", "/api/accounts/import") => ImportAccounts(store, body),
+                ("POST", "/api/accounts/export/file") => ExportAccountsFile(store, body),
+                ("POST", "/api/accounts/import/file") => ImportAccountsFile(store, body),
                 ("GET", "/api/settings") => (200, SettingsView()),
                 ("POST", "/api/settings") => (200, SaveSettings(body)),
                 ("GET", "/api/gateway") => (200, GatewayView()),
@@ -306,6 +312,172 @@ internal static class PenService
     {
         store.Delete(RequireId(body));
         return (200, new { ok = true });
+    }
+
+    /// <summary>账号凭据弹窗用：读取邮箱与已保存的登录密码（明文保存在本机账号库）。</summary>
+    private static (int, object) Credential(ProfileStore store, string body)
+    {
+        Guid id = RequireId(body);
+        Slot slot = store.Read().Slots.SingleOrDefault(s => s.Id == id) ?? throw new ArgumentException("账号不存在。");
+        string? password = null;
+        if (ProfileStore.HasLoginPassword(slot))
+        {
+            try { password = ProfileStore.ReadLoginPassword(slot); }
+            catch (CryptographicException) { password = null; }
+        }
+        return (200, new
+        {
+            ok = true,
+            id = slot.Id.ToString(),
+            name = slot.Name,
+            email = slot.Email,
+            password,
+            hasPassword = password != null,
+            keyLabel = slot.KeyLabel,
+            hasKey = slot.ProtectedKey != null,
+        });
+    }
+
+    private static (int, object) SetPassword(ProfileStore store, string body)
+    {
+        Guid id = RequireId(body);
+        string? raw = OptionalString(body, "password");
+        string? password = string.IsNullOrEmpty(raw) ? null : raw;
+        store.SetLoginPassword(id, password);
+        return (200, new { ok = true, hasPassword = password != null });
+    }
+
+    private static (Guid[]? Ids, string? Passphrase) ParseExportRequest(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return (null, null);
+        using JsonDocument document = JsonDocument.Parse(body);
+        JsonElement root = document.RootElement;
+        string? passphrase = root.TryGetProperty("passphrase", out JsonElement phrase) && phrase.ValueKind == JsonValueKind.String
+            ? phrase.GetString() : null;
+        Guid[]? ids = null;
+        if (root.TryGetProperty("ids", out JsonElement values) && values.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<Guid>();
+            foreach (JsonElement item in values.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || !Guid.TryParse(item.GetString(), out Guid id))
+                    throw new ArgumentException("账号 id 无效。");
+                list.Add(id);
+            }
+            if (list.Count > 0) ids = list.ToArray();
+        }
+        return (ids, passphrase);
+    }
+
+    private static string SafeArchiveName(ProfileStore store, Guid[]? ids)
+    {
+        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmm");
+        if (ids == null || ids.Length != 1) return "pendev-accounts-" + stamp;
+        Slot? slot = store.Read().Slots.FirstOrDefault(item => item.Id == ids[0]);
+        if (slot == null) return "pendev-account-" + stamp;
+        char[] invalid = Path.GetInvalidFileNameChars();
+        string cleaned = new string(slot.Name.Select(c => invalid.Contains(c) ? '-' : c).ToArray()).Trim();
+        if (cleaned.Length == 0) cleaned = "pendev-account";
+        if (cleaned.Length > 80) cleaned = cleaned[..80];
+        return cleaned + "-" + stamp;
+    }
+
+    /// <summary>导出到剪贴板文本：内容是 AccountArchive 的完整 JSON 信封，可直接粘贴导入。</summary>
+    private static (int, object) ExportAccounts(ProfileStore store, string body)
+    {
+        var (ids, passphrase) = ParseExportRequest(body);
+        ArchiveExport exported = AccountArchive.Export(store, ids, passphrase);
+        return (200, new
+        {
+            ok = true,
+            content = Encoding.UTF8.GetString(exported.Content),
+            fileName = SafeArchiveName(store, ids) + AccountArchive.Extension,
+            slots = exported.Slots,
+            keysDropped = exported.KeysDropped,
+        });
+    }
+
+    private static (int, object) ImportAccounts(ProfileStore store, string body)
+    {
+        string content = RequireString(body, "content").Trim();
+        string? passphrase = OptionalString(body, "passphrase");
+        if (content.Length == 0) throw new ArgumentException("请先粘贴要导入的账号配置。");
+        TransferReport report = AccountArchive.Import(store, Encoding.UTF8.GetBytes(content), passphrase);
+        return (200, new { ok = true, added = report.Added, updated = report.Updated, summary = report.Summary });
+    }
+
+    /// <summary>用 WinForms 的文件对话框选导出位置；必须放到 STA 线程，服务本身没有消息循环。</summary>
+    private static T OnSta<T>(Func<T> action)
+    {
+        T result = default!;
+        Exception? error = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try { result = action(); }
+            catch (Exception e) { error = e; }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        thread.Join();
+        if (error != null) throw new InvalidOperationException(error.Message, error);
+        return result;
+    }
+
+    private static (int, object) ExportAccountsFile(ProfileStore store, string body)
+    {
+        var (ids, passphrase) = ParseExportRequest(body);
+        Catalog catalog = store.Read();
+        int available = ids == null ? catalog.Slots.Count : catalog.Slots.Count(slot => ids.Contains(slot.Id));
+        if (available == 0) throw new InvalidOperationException(ids == null ? "账号库还没有可导出的账号。" : "找不到要导出的账号。");
+        string suggested = SafeArchiveName(store, ids) + AccountArchive.Extension;
+        string? path = OnSta(() =>
+        {
+            using var dialog = new System.Windows.Forms.SaveFileDialog
+            {
+                Title = "导出账号",
+                Filter = AccountArchive.FileFilter,
+                DefaultExt = "pendev",
+                AddExtension = true,
+                FileName = suggested,
+                OverwritePrompt = true,
+                RestoreDirectory = true,
+            };
+            return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK ? dialog.FileName : null;
+        });
+        if (path == null) return (200, new { ok = false, canceled = true });
+        ArchiveExport exported = AccountArchive.Export(store, ids, passphrase);
+        File.WriteAllBytes(path, exported.Content);
+        return (200, new
+        {
+            ok = true,
+            canceled = false,
+            path,
+            fileName = Path.GetFileName(path),
+            slots = exported.Slots,
+            keysDropped = exported.KeysDropped,
+        });
+    }
+
+    private static (int, object) ImportAccountsFile(ProfileStore store, string body)
+    {
+        string? passphrase = OptionalString(body, "passphrase");
+        string? path = OnSta(() =>
+        {
+            using var dialog = new System.Windows.Forms.OpenFileDialog
+            {
+                Title = "导入账号文件",
+                Filter = AccountArchive.FileFilter,
+                CheckFileExists = true,
+                RestoreDirectory = true,
+            };
+            return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK ? dialog.FileName : null;
+        });
+        if (path == null) return (200, new { ok = false, canceled = true, added = 0, updated = 0, summary = "" });
+        var info = new FileInfo(path);
+        if (info.Length > 64L * 1024 * 1024) throw new InvalidDataException("文件过大，不是账号迁移文件。");
+        TransferReport report = AccountArchive.Import(store, File.ReadAllBytes(path), passphrase);
+        return (200, new { ok = true, canceled = false, added = report.Added, updated = report.Updated, summary = report.Summary });
     }
 
     private static object SettingsView() => new
@@ -714,20 +886,50 @@ internal static class PenService
         return McpView();
     }
 
-    /// <summary>服务刚起来时按 AutoStart 后台拉起代理。任何失败都只记日志，不影响主服务。</summary>
+    /// <summary>
+    /// 服务刚起来时按 AutoStart 后台拉起代理。旧进程/更新重启后端口可能还占用几百毫秒，
+    /// 所以失败要在后台重试一段时间；这里任何失败都只记日志，不影响主服务。
+    /// </summary>
     private static async Task AutoStartMcpIfNeeded()
     {
+        const int attempts = 15;
         try
         {
-            if (bridge != null) return;
-            if (!McpProxySettings.Load().AutoStart) return;
-            if (LocalMcpConfig.Detect().Command == null) { McpLog("自动启动跳过：未检测到本机 Pen MCP 程序。"); return; }
-            await StartMcpAsync(string.Empty);
-            McpLog("已按设置自动启动 MCP 代理。");
+            for (int attempt = 1; attempt <= attempts; attempt++)
+            {
+                if (bridge != null) return;
+                if (!McpProxySettings.Load().AutoStart) return;
+                LocalMcpConfig detect = LocalMcpConfig.Detect();
+                if (detect.Command == null)
+                {
+                    McpLog("自动启动跳过：" + detect.Message);
+                    Log("MCP 自动启动跳过：" + detect.Message);
+                    return;
+                }
+                try
+                {
+                    await StartMcpAsync(string.Empty);
+                    McpLog("已按设置自动启动 MCP 代理。");
+                    Log("MCP 已按设置自动启动：" + bridge?.Endpoint);
+                    return;
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    if (attempt == attempts)
+                    {
+                        McpLog("自动启动失败：" + e.Message);
+                        Log("MCP 自动启动失败：" + e.Message);
+                        return;
+                    }
+                    McpLog($"自动启动暂未成功（第 {attempt} 次）：{e.Message}，稍后重试。");
+                    await Task.Delay(TimeSpan.FromSeconds(2));
+                }
+            }
         }
-        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
             McpLog("自动启动失败：" + e.Message);
+            Log("MCP 自动启动失败：" + e);
         }
     }
 

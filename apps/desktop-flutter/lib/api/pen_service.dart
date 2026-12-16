@@ -161,6 +161,27 @@ class UpdateStatus {
   bool get busy => stage == 'downloading' || stage == 'installing';
 }
 
+/// 单个账号的凭据（账号凭据弹窗用）。
+class AccountCredential {
+  const AccountCredential({
+    required this.id,
+    required this.name,
+    this.email,
+    this.password,
+    required this.hasPassword,
+    this.keyLabel,
+    required this.hasKey,
+  });
+
+  final String id;
+  final String name;
+  final String? email;
+  final String? password;
+  final bool hasPassword;
+  final String? keyLabel;
+  final bool hasKey;
+}
+
 class ServiceHandle {
   const ServiceHandle({required this.port, required this.token});
 
@@ -402,6 +423,127 @@ class PenServiceClient {
     final ({Map<String, dynamic>? data, String? error}) result =
         await _postDetailed('/api/settings', <String, Object?>{'autoSwitch': value});
     return (ok: result.data != null, error: result.error);
+  }
+
+  /// 账号凭据（邮箱与登录密码），只在打开凭据弹窗时读取。
+  Future<({AccountCredential? credential, String? error})> credential(String id) async {
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/accounts/credential', <String, Object?>{'id': id});
+    if (result.data == null) return (credential: null, error: result.error ?? '读取凭据失败');
+    final Map<String, dynamic> j = result.data!;
+    return (
+      credential: AccountCredential(
+        id: (j['id'] as String?) ?? id,
+        name: (j['name'] as String?) ?? '',
+        email: j['email'] as String?,
+        password: j['password'] as String?,
+        hasPassword: j['hasPassword'] == true,
+        keyLabel: j['keyLabel'] as String?,
+        hasKey: j['hasKey'] == true,
+      ),
+      error: null,
+    );
+  }
+
+  /// 保存或清除（传 null）登录密码。
+  Future<({bool ok, String? error})> savePassword(String id, String? password) async {
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/accounts/password', <String, Object?>{'id': id, 'password': password});
+    return (ok: result.data != null, error: result.error);
+  }
+
+  /// 把账号打包成可复制的配置文本（AccountArchive JSON 信封）。
+  Future<({String? content, String? fileName, int slots, bool keysDropped, String? error})> exportAccounts(
+      {List<String>? ids, String? passphrase}) async {
+    final Map<String, Object?> body = <String, Object?>{};
+    if (ids != null) body['ids'] = ids;
+    if (passphrase != null && passphrase.isNotEmpty) body['passphrase'] = passphrase;
+    final ({Map<String, dynamic>? data, String? error}) result =
+        await _postDetailed('/api/accounts/export', body, timeout: const Duration(seconds: 60));
+    if (result.data == null) {
+      return (content: null, fileName: null, slots: 0, keysDropped: false, error: result.error ?? '导出失败');
+    }
+    final Map<String, dynamic> j = result.data!;
+    return (
+      content: j['content'] as String?,
+      fileName: j['fileName'] as String?,
+      slots: (j['slots'] as num?)?.toInt() ?? 0,
+      keysDropped: j['keysDropped'] == true,
+      error: null,
+    );
+  }
+
+  /// 导入粘贴的账号配置文本，按邮箱合并。
+  Future<({bool ok, int added, int updated, String summary, String? error})> importAccounts(String content,
+      {String? passphrase}) async {
+    final Map<String, Object?> body = <String, Object?>{'content': content};
+    if (passphrase != null) body['passphrase'] = passphrase;
+    final ({Map<String, dynamic>? data, String? error}) result = await _postDetailed(
+      '/api/accounts/import',
+      body,
+      timeout: const Duration(seconds: 60),
+    );
+    if (result.data == null) {
+      return (ok: false, added: 0, updated: 0, summary: '', error: result.error ?? '导入失败');
+    }
+    final Map<String, dynamic> j = result.data!;
+    return (
+      ok: true,
+      added: (j['added'] as num?)?.toInt() ?? 0,
+      updated: (j['updated'] as num?)?.toInt() ?? 0,
+      summary: (j['summary'] as String?) ?? '',
+      error: null,
+    );
+  }
+
+  /// 通过系统保存对话框导出到 .pendev 文件（对话框由本地服务弹出）。
+  Future<({bool ok, bool canceled, String? path, String? fileName, int slots, bool keysDropped, String? error})>
+      exportAccountsToFile({List<String>? ids, String? passphrase}) async {
+    final Map<String, Object?> body = <String, Object?>{};
+    if (ids != null) body['ids'] = ids;
+    if (passphrase != null && passphrase.isNotEmpty) body['passphrase'] = passphrase;
+    final ({Map<String, dynamic>? data, String? error}) result = await _postDetailed(
+      '/api/accounts/export/file',
+      body,
+      timeout: const Duration(minutes: 10),
+    );
+    if (result.data == null) {
+      return (ok: false, canceled: false, path: null, fileName: null, slots: 0, keysDropped: false, error: result.error ?? '导出失败');
+    }
+    final Map<String, dynamic> j = result.data!;
+    return (
+      ok: j['ok'] == true,
+      canceled: j['canceled'] == true,
+      path: j['path'] as String?,
+      fileName: j['fileName'] as String?,
+      slots: (j['slots'] as num?)?.toInt() ?? 0,
+      keysDropped: j['keysDropped'] == true,
+      error: j['ok'] == true ? null : (j['error'] as String?),
+    );
+  }
+
+  /// 通过系统打开对话框导入 .pendev 文件。
+  Future<({bool ok, bool canceled, int added, int updated, String summary, String? error})> importAccountsFromFile(
+      {String? passphrase}) async {
+    final Map<String, Object?> body = <String, Object?>{};
+    if (passphrase != null) body['passphrase'] = passphrase;
+    final ({Map<String, dynamic>? data, String? error}) result = await _postDetailed(
+      '/api/accounts/import/file',
+      body,
+      timeout: const Duration(minutes: 10),
+    );
+    if (result.data == null) {
+      return (ok: false, canceled: false, added: 0, updated: 0, summary: '', error: result.error ?? '导入失败');
+    }
+    final Map<String, dynamic> j = result.data!;
+    return (
+      ok: j['ok'] == true,
+      canceled: j['canceled'] == true,
+      added: (j['added'] as num?)?.toInt() ?? 0,
+      updated: (j['updated'] as num?)?.toInt() ?? 0,
+      summary: (j['summary'] as String?) ?? '',
+      error: j['ok'] == true ? null : (j['error'] as String?),
+    );
   }
 
   Future<bool> rename(String id, String name) async =>

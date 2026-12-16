@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../api/pen_service.dart';
 import '../models/account.dart';
 import '../shell/app_shell.dart';
 import '../state/app_state.dart';
@@ -34,6 +36,14 @@ class AccountsPage extends StatelessWidget {
               if (context.mounted) _toast(context, 'MCP 用量已刷新。');
             }
           },
+        ),
+        TechButton(
+          label: '导入 / 导出',
+          icon: Icons.import_export_rounded,
+          variant: TechButtonVariant.tonal,
+          height: 34,
+          compact: true,
+          onPressed: () => _showTransfer(context, state),
         ),
         TechButton(
           label: '记录当前账号',
@@ -101,6 +111,10 @@ class AccountsPage extends StatelessWidget {
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 2)));
+  }
+
+  static Future<void> _showTransfer(BuildContext context, AppState state) async {
+    await showDialog<void>(context: context, builder: (BuildContext dialogContext) => _TransferDialog(state: state));
   }
 
   static Future<void> _createAccount(BuildContext context, AppState state) async {
@@ -805,12 +819,30 @@ class _CardMenu extends StatelessWidget {
                 ..showSnackBar(SnackBar(content: Text(ok ? '账号已删除。' : '当前使用的账号不能删除。')));
             }
           case 'credential':
-            if (context.mounted) _showCredential(context, slot);
+            if (context.mounted) _showCredential(context, slot, state);
+          case 'copy':
+            final ({String? content, String? fileName, int slots, bool keysDropped, String? error}) result =
+                await state.exportAccountConfig(ids: <String>[slot.id]);
+            if (result.content == null) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(SnackBar(content: Text('复制账号失败：${result.error ?? '请稍后重试'}')));
+              }
+              return;
+            }
+            await Clipboard.setData(ClipboardData(text: result.content!));
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(const SnackBar(content: Text('已复制账号配置，可在「导入 / 导出」里粘贴导入。')));
+            }
         }
       },
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
         _item(context, 'rename', '编辑账号', Icons.edit_outlined),
         _item(context, 'credential', '账号凭据', Icons.key_outlined),
+        _item(context, 'copy', '复制账号', Icons.content_copy_rounded),
         _item(context, 'delete', '删除账号', Icons.delete_outline_rounded, danger: true),
       ],
     );
@@ -832,40 +864,159 @@ class _CardMenu extends StatelessWidget {
     );
   }
 
-  static void _showCredential(BuildContext context, AccountSlot slot) {
+  static void _showCredential(BuildContext context, AccountSlot slot, AppState state) {
     showDialog<void>(
       context: context,
-      builder: (BuildContext dialogContext) {
-        final Pal p = Pal.of(dialogContext);
-        return AlertDialog(
-          title: Text('账号凭据 · ${slot.name}', style: T.dialogTitle(p.text)),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                TechField(label: '登录邮箱', controller: TextEditingController(text: slot.email ?? ''), mono: true),
-                const SizedBox(height: 10),
-                TechField(
-                  label: '登录密码 · 明文保存在本机账号库',
-                  controller: TextEditingController(text: '************'),
-                  mono: true,
-                  suffix: TechChipAction(label: '显示', onTap: () {}),
-                ),
-              ],
-            ),
-          ),
-          actions: <Widget>[
-            TechButton(label: '关闭', variant: TechButtonVariant.text, onPressed: () => Navigator.of(dialogContext).pop()),
-            TechButton(
-              label: '保存凭据',
-              variant: TechButtonVariant.filled,
-              onPressed: () => Navigator.of(dialogContext).pop(),
-            ),
-          ],
-        );
-      },
+      builder: (BuildContext dialogContext) => _CredentialDialog(slot: slot, state: state),
+    );
+  }
+}
+
+/// 账号凭据弹窗：真正读取并显示/隐藏已保存密码，也能改密码或复制。
+class _CredentialDialog extends StatefulWidget {
+  const _CredentialDialog({required this.slot, required this.state});
+
+  final AccountSlot slot;
+  final AppState state;
+
+  @override
+  State<_CredentialDialog> createState() => _CredentialDialogState();
+}
+
+class _CredentialDialogState extends State<_CredentialDialog> {
+  final TextEditingController _email = TextEditingController();
+  final TextEditingController _password = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+  bool _obscure = true;
+  bool _hasPassword = false;
+  String? _message;
+  bool _error = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final ({AccountCredential? credential, String? error}) result = await widget.state.loadCredential(widget.slot.id);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (result.credential != null) {
+        final AccountCredential c = result.credential!;
+        _email.text = c.email ?? widget.slot.email ?? '';
+        _password.text = c.password ?? '';
+        _hasPassword = c.hasPassword;
+      } else {
+        _email.text = widget.slot.email ?? '';
+        _hasPassword = false;
+        _message = result.error;
+        _error = result.error != null;
+      }
+    });
+  }
+
+  Future<void> _save() async {
+    if (_saving || _loading) return;
+    setState(() {
+      _saving = true;
+      _message = null;
+      _error = false;
+    });
+    final String? value = _password.text.isEmpty ? null : _password.text;
+    final ({bool ok, String? error}) result = await widget.state.saveAccountPassword(widget.slot.id, value);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (result.ok) {
+        _hasPassword = value != null;
+        _message = value == null ? '已清除保存的密码。' : '登录密码已保存。';
+        _error = false;
+      } else {
+        _message = result.error ?? '保存失败';
+        _error = true;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return AlertDialog(
+      title: Text('账号凭据 · ${widget.slot.name}', style: T.dialogTitle(p.text)),
+      content: SizedBox(
+        width: 440,
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: Text('正在读取凭据…')),
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  TechField(
+                    label: '登录邮箱',
+                    controller: _email,
+                    mono: true,
+                    enabled: false,
+                    suffix: TechChipAction(
+                      label: '复制',
+                      onTap: _email.text.isEmpty ? null : () => copyText(context, _email.text, '邮箱'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TechField(
+                    label: '登录密码 · 明文保存在本机账号库',
+                    controller: _password,
+                    mono: true,
+                    obscure: _obscure,
+                    hint: _hasPassword ? '' : '尚未保存密码',
+                    suffix: TechChipAction(
+                      label: _obscure ? '显示' : '隐藏',
+                      onTap: () => setState(() => _obscure = !_obscure),
+                    ),
+                    onSubmitted: (_) => _save(),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      TechButton(
+                        label: '复制密码',
+                        icon: Icons.content_copy_rounded,
+                        variant: TechButtonVariant.tonal,
+                        height: 32,
+                        compact: true,
+                        onPressed: _password.text.isEmpty ? null : () => copyText(context, _password.text, '密码'),
+                      ),
+                    ],
+                  ),
+                  if (_message != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(_message!, style: T.small(_error ? p.error : p.textSub)),
+                  ],
+                ],
+              ),
+      ),
+      actions: <Widget>[
+        TechButton(label: '关闭', variant: TechButtonVariant.text, onPressed: () => Navigator.of(context).pop()),
+        TechButton(
+          label: _saving ? '保存中…' : '保存凭据',
+          variant: TechButtonVariant.filled,
+          onPressed: _saving || _loading ? null : _save,
+        ),
+      ],
     );
   }
 }
@@ -928,6 +1079,237 @@ class _NameDialog extends StatelessWidget {
           variant: TechButtonVariant.filled,
           onPressed: () => Navigator.of(context).pop(controller.text),
         ),
+      ],
+    );
+  }
+}
+
+/// 导入 / 导出账号：文件迁移、复制全部配置、粘贴配置导入。
+class _TransferDialog extends StatefulWidget {
+  const _TransferDialog({required this.state});
+
+  final AppState state;
+
+  @override
+  State<_TransferDialog> createState() => _TransferDialogState();
+}
+
+class _TransferDialogState extends State<_TransferDialog> {
+  final TextEditingController _passphrase = TextEditingController();
+  final TextEditingController _pasted = TextEditingController();
+  bool _busy = false;
+  bool _obscure = true;
+  bool _error = false;
+  String _message = '';
+
+  @override
+  void dispose() {
+    _passphrase.dispose();
+    _pasted.dispose();
+    super.dispose();
+  }
+
+  void _say(String message, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _message = message;
+      _error = error;
+    });
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _message = '';
+      _error = false;
+    });
+    try {
+      await action();
+    } on Object catch (e) {
+      _say('操作失败：$e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _copyAll() => _run(() async {
+        final ({String? content, String? fileName, int slots, bool keysDropped, String? error}) result =
+            await widget.state.exportAccountConfig(passphrase: _passphrase.text);
+        if (result.content == null) {
+          _say(result.error ?? '导出失败', error: true);
+          return;
+        }
+        await Clipboard.setData(ClipboardData(text: result.content!));
+        String message = '已复制 ${result.slots} 个账号的配置到剪贴板，可直接粘贴导入。';
+        if (result.keysDropped) message += '开发者密钥未导出，需要重新录入。';
+        _say(message);
+      });
+
+  Future<void> _exportFile() => _run(() async {
+        final ({bool ok, bool canceled, String message}) result =
+            await widget.state.exportAccountConfigFile(passphrase: _passphrase.text);
+        _say(result.message, error: !result.ok && !result.canceled);
+      });
+
+  Future<void> _pasteFromClipboard() async {
+    try {
+      final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted) return;
+      final String text = data?.text ?? '';
+      setState(() {
+        _pasted.text = text;
+        _message = text.isEmpty ? '剪贴板里没有文本。' : '已粘贴到输入框，确认后点「导入粘贴的配置」。';
+        _error = text.isEmpty;
+      });
+    } on Object catch (e) {
+      _say('读取剪贴板失败：$e', error: true);
+    }
+  }
+
+  Future<void> _importPasted() async {
+    final String content = _pasted.text.trim();
+    if (content.isEmpty) {
+      _say('请先粘贴账号配置。', error: true);
+      return;
+    }
+    await _run(() async {
+      final ({bool ok, String message}) result =
+          await widget.state.importAccountConfig(content, passphrase: _passphrase.text);
+      if (!result.ok) {
+        _say(result.message, error: true);
+        return;
+      }
+      _pasted.clear();
+      _say(result.message.isEmpty ? '导入完成。' : result.message);
+    });
+  }
+
+  Future<void> _importFile() => _run(() async {
+        final ({bool ok, bool canceled, String message}) result =
+            await widget.state.importAccountConfigFile(passphrase: _passphrase.text);
+        _say(result.message, error: !result.ok && !result.canceled);
+      });
+
+  @override
+  Widget build(BuildContext context) {
+    final Pal p = Pal.of(context);
+    return AlertDialog(
+      title: Text('导入 / 导出账号', style: T.dialogTitle(p.text)),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '导出文件或配置包含账号名称、邮箱、登录密码和已保存会话；口令留空导出明文，填写后导入需要同一口令。开发者密钥不会导出。',
+                style: T.small(p.textSub),
+              ),
+              const SizedBox(height: 12),
+              TechField(
+                label: '文件口令（可选）',
+                controller: _passphrase,
+                obscure: _obscure,
+                mono: true,
+                hint: '可留空；填写后导入需要同一口令',
+                suffix: TechChipAction(
+                  label: _obscure ? '显示' : '隐藏',
+                  onTap: () => setState(() => _obscure = !_obscure),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('导出', style: T.bodyStrong(p.text)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  TechButton(
+                    label: '导出全部到文件',
+                    icon: Icons.save_alt_rounded,
+                    variant: TechButtonVariant.tonal,
+                    height: 34,
+                    compact: true,
+                    onPressed: _busy ? null : _exportFile,
+                  ),
+                  TechButton(
+                    label: '复制全部配置',
+                    icon: Icons.content_copy_rounded,
+                    variant: TechButtonVariant.text,
+                    height: 34,
+                    compact: true,
+                    onPressed: _busy ? null : _copyAll,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text('粘贴配置导入', style: T.bodyStrong(p.text)),
+              const SizedBox(height: 6),
+              Container(
+                height: 118,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: p.input,
+                  borderRadius: BorderRadius.circular(R.field),
+                  border: Border.all(color: p.strokeInput),
+                ),
+                child: TextField(
+                  controller: _pasted,
+                  maxLines: null,
+                  expands: true,
+                  style: T.monoText(p.text, size: 10.5),
+                  cursorColor: p.primary,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: '在此粘贴账号配置，例如账号卡片「复制账号」得到的内容',
+                    hintStyle: T.small(p.placeholder),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  TechButton(
+                    label: '从剪贴板粘贴',
+                    icon: Icons.content_paste_rounded,
+                    variant: TechButtonVariant.text,
+                    height: 34,
+                    compact: true,
+                    onPressed: _busy ? null : _pasteFromClipboard,
+                  ),
+                  TechButton(
+                    label: '导入粘贴的配置',
+                    icon: Icons.file_download_outlined,
+                    variant: TechButtonVariant.filled,
+                    height: 34,
+                    compact: true,
+                    onPressed: _busy ? null : _importPasted,
+                  ),
+                  TechButton(
+                    label: '导入账号文件',
+                    icon: Icons.folder_open_rounded,
+                    variant: TechButtonVariant.tonal,
+                    height: 34,
+                    compact: true,
+                    onPressed: _busy ? null : _importFile,
+                  ),
+                ],
+              ),
+              if (_message.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 10),
+                Text(_message, style: T.small(_error ? p.error : p.textSub)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TechButton(label: '关闭', variant: TechButtonVariant.text, onPressed: () => Navigator.of(context).pop()),
       ],
     );
   }
